@@ -291,6 +291,48 @@ async function handleAuth(request, env, url, headers, requestId, ipHash) {
     return json({ token, expiresAt, user: { id: user.id, email: user.email, name: user.name, role: user.role } }, 200, headers, requestId);
   }
 
+  if (url.pathname === "/auth/change-password" && request.method === "POST") {
+    const user = await requireUser(request, env.DB);
+    const throttle = await consumeWindow(env.DB, `change-password:${user.id}`, 5, 60 * 60 * 1000);
+    if (!throttle.allowed) {
+      throw new HttpError(429, "TOO_MANY_REQUESTS", "Too many password change attempts. Try again later");
+    }
+    const body = await readJson(request, 8_000);
+    const currentPassword = String(body.currentPassword ?? body.current_password ?? "");
+    const newPassword = validatePassword(body.newPassword ?? body.new_password);
+    if (!currentPassword || currentPassword.length > 128) {
+      throw new HttpError(400, "CURRENT_PASSWORD_REQUIRED", "Current password is required");
+    }
+    if (currentPassword === newPassword) {
+      throw new HttpError(400, "PASSWORD_UNCHANGED", "New password must be different from the current password");
+    }
+    const credentials = await env.DB.prepare("SELECT password_hash, salt FROM users WHERE id = ? AND status = 'approved'")
+      .bind(user.id).first();
+    const candidateHash = await passwordHash(currentPassword, credentials?.salt || "missing-user-salt");
+    if (!credentials || !constantTimeEqual(candidateHash, credentials.password_hash)) {
+      throw new HttpError(401, "INVALID_CURRENT_PASSWORD", "Current password is incorrect");
+    }
+
+    const salt = randomToken(16);
+    const nextPasswordHash = await passwordHash(newPassword, salt);
+    const token = randomToken();
+    const tokenHash = await hash(token);
+    const expiresAt = new Date(Date.now() + SESSION_DAYS * 86_400_000).toISOString();
+    await env.DB.batch([
+      env.DB.prepare("UPDATE users SET password_hash = ?, salt = ? WHERE id = ? AND status = 'approved'")
+        .bind(nextPasswordHash, salt, user.id),
+      env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id),
+      env.DB.prepare("INSERT INTO sessions(token_hash, user_id, expires_at) VALUES(?, ?, ?)")
+        .bind(tokenHash, user.id, expiresAt),
+    ]);
+    return json({
+      ok: true,
+      token,
+      expiresAt,
+      user: { id: user.id, email: user.email, name: user.name, role: user.role },
+    }, 200, headers, requestId);
+  }
+
   if (url.pathname === "/auth/logout" && request.method === "POST") {
     const token = bearerToken(request);
     if (token) await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await hash(token)).run();
