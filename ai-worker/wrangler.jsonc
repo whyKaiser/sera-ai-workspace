@@ -2,7 +2,7 @@
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "our-ai-core",
   "main": "src/index.js",
-  "compatibility_date": "2026-07-12",
+  "compatibility_date": "2026-05-22",
   "workers_dev": true,
   "ai": { "binding": "AI" },
   "d1_databases": [
