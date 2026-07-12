@@ -24,8 +24,18 @@ export default function Home() {
     if (!text || busy || remaining === 0) return;
     setMessages(v => [...v, { role: "user", text }]);
     setInput(""); setBusy(true);
-    await new Promise(r => setTimeout(r, 650));
-    setMessages(v => [...v, { role: "assistant", text: t.response }]);
+    try {
+      const response = await fetch("https://our-ai-core.songokualshareef.workers.dev/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ message: text }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.reply) throw new Error(data.error || "AI unavailable");
+      setMessages(v => [...v, { role: "assistant", text: data.reply }]);
+    } catch {
+      setMessages(v => [...v, { role: "assistant", text: lang === "ar" ? "تعذر الوصول إلى الذكاء الآن، حاول بعد قليل." : "AI is unavailable right now. Please try again shortly." }]);
+    }
     setBusy(false);
   }
 
