@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0c0f" />
+    <title>سيرا — لا يوجد اتصال</title>
+    <style>
+      :root { color-scheme: dark; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 24px; background: #0b0c0f; color: #f4f5f7; }
+      main { width: min(100%, 440px); text-align: center; padding: 34px; border: 1px solid #292c36; border-radius: 28px; background: #14161c; box-shadow: 0 28px 80px #0006; }
+      .mark { width: 64px; height: 64px; display: grid; place-items: center; margin: 0 auto 24px; border-radius: 20px; background: linear-gradient(145deg, #706ef1, #8d73d8 52%, #499eaa); color: white; font-size: 32px; font-weight: 800; }
+      h1 { margin: 0 0 10px; font-size: clamp(24px, 7vw, 32px); }
+      p { margin: 0; color: #aeb2bd; line-height: 1.8; }
+      button { margin-top: 26px; min-height: 48px; padding: 0 24px; border: 0; border-radius: 15px; background: #8b8bff; color: #0b0c0f; font: inherit; font-weight: 800; cursor: pointer; }
+      button:focus-visible { outline: 3px solid #66d9d0; outline-offset: 3px; }
+      small { display: block; margin-top: 18px; color: #777d8a; direction: ltr; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="mark" aria-hidden="true">S</div>
+      <h1>أنت غير متصل الآن</h1>
+      <p>تأكد من اتصال الإنترنت ثم أعد المحاولة. سيرا سيعود فور رجوع الشبكة.</p>
+      <button type="button" onclick="location.reload()">إعادة المحاولة</button>
+      <small>You’re offline. Check your connection and try again.</small>
+    </main>
+  </body>
+</html>

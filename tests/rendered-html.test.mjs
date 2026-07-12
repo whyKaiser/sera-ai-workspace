@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { access, readFile, readdir } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import test from "node:test";
 
 const developmentPreviewMeta =
   /<meta(?=[^>]*\bname=["']codex-preview["'])(?=[^>]*\bcontent=["']development["'])[^>]*>/i;
-const templateRoot = new URL("../", import.meta.url);
-const previewRoot = new URL("../app/_sites-preview/", import.meta.url);
+const root = new URL("../", import.meta.url);
 
 async function render() {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
@@ -13,7 +12,7 @@ async function render() {
   const { default: worker } = await import(workerUrl.href);
 
   return worker.fetch(
-    new Request("http://localhost/", {
+    new Request("https://sera.test/", {
       headers: { accept: "text/html" },
     }),
     {
@@ -28,60 +27,84 @@ async function render() {
   );
 }
 
-test("server-renders the starter loading skeleton", async () => {
+test("server-renders the bilingual SERA application shell", async () => {
   const response = await render();
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
 
   const html = await response.text();
-  assert.match(html, developmentPreviewMeta);
-  assert.match(html, /<title>Your site is taking shape<\/title>/i);
-  assert.match(html, /Codex is working/);
-  assert.match(html, /Your site is taking shape/);
-  assert.match(html, /Codex is building the first version/);
-  assert.match(html, /react-loading-skeleton/);
-  assert.match(html, /role="status"/);
+  assert.match(html, /<html(?=[^>]*\blang="ar")(?=[^>]*\bdir="rtl")[^>]*>/i);
+  assert.match(html, /<title>سيرا — مساحتك الأذكى للفكر والعمل<\/title>/i);
+  assert.match(html, /aria-label="SERA AI"/i);
+  assert.match(html, /SERA One/);
+  assert.match(html, /وش نقدر ننجز اليوم؟/);
+  assert.match(html, /فكّر، اكتب، وأنجز/);
+  assert.match(html, /اسأل سيرا أي شيء/);
+  assert.match(html, /وضع الزائر/);
+  assert.match(html, /محادثة جديدة/);
+
+  assert.doesNotMatch(html, developmentPreviewMeta);
+  assert.doesNotMatch(html, /Your site is taking shape|Codex is working|react-loading-skeleton/i);
 });
 
-test("keeps the loading skeleton scoped and disposable", async () => {
-  const [preview, css, page, layout, packageJson, files] = await Promise.all([
-    readFile(new URL("SkeletonPreview.tsx", previewRoot), "utf8"),
-    readFile(new URL("preview.css", previewRoot), "utf8"),
-    readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
-    readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
-    readFile(new URL("../package.json", import.meta.url), "utf8"),
-    readdir(previewRoot),
+test("adds security headers to rendered responses", async () => {
+  const response = await render();
+
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(response.headers.get("x-frame-options"), "DENY");
+  assert.equal(
+    response.headers.get("referrer-policy"),
+    "strict-origin-when-cross-origin",
+  );
+  assert.match(
+    response.headers.get("permissions-policy") ?? "",
+    /camera=\(\).*microphone=\(\)/,
+  );
+
+  const csp = response.headers.get("content-security-policy") ?? "";
+  assert.match(csp, /default-src 'self'/);
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.match(csp, /object-src 'none'/);
+});
+
+test("ships the product experience instead of starter artifacts", async () => {
+  const [page, layout, css, packageJson, manifest] = await Promise.all([
+    readFile(new URL("app/page.tsx", root), "utf8"),
+    readFile(new URL("app/layout.tsx", root), "utf8"),
+    readFile(new URL("app/globals.css", root), "utf8"),
+    readFile(new URL("package.json", root), "utf8"),
+    readFile(new URL("public/manifest.webmanifest", root), "utf8"),
   ]);
 
-  assert.deepEqual(files.sort(), ["SkeletonPreview.tsx", "preview.css"]);
-  assert.match(preview, /from "react-loading-skeleton"/);
-  assert.match(preview, /baseColor="#eceae7"/);
-  assert.match(preview, /highlightColor="#f9f8f6"/);
-  assert.match(preview, /duration=\{2\.8\}/);
-  assert.match(preview, /sites-skeleton-search-placeholder/);
-  assert.match(packageJson, /"react-loading-skeleton": "3\.5\.0"/);
+  assert.match(page, /name:\s*"SERA"/);
+  assert.match(page, /request\("\/auth\/login"/);
+  assert.match(page, /request\("\/auth\/register"/);
+  assert.match(page, /request\("\/chat"/);
+  assert.match(page, /request\("\/conversations"/);
+  assert.match(page, /new AbortController\(\)/);
+  assert.match(page, /api\.open-meteo\.com/);
+  assert.match(page, /accept="\.txt,\.md,\.csv,\.json"/);
 
-  const shellIndex = preview.indexOf('className="sites-skeleton-shell"');
-  const statusIndex = preview.indexOf('className="sites-skeleton-status"');
-  assert.ok(shellIndex >= 0 && statusIndex > shellIndex);
-  assert.match(css, /position:\s*fixed/);
-  assert.match(css, /inset:\s*0/);
-  assert.match(css, /opacity:\s*0\.52/);
-  assert.match(css, /prefers-reduced-motion:\s*reduce/);
-  assert.doesNotMatch(css, /#020617|canvas|pets|progress/i);
-  assert.doesNotMatch(
-    preview,
-    /loading-spinner|status-mark|status-progress|canvas|cookie|random/i,
-  );
+  assert.match(layout, /manifest:\s*"\/manifest\.webmanifest"/);
+  assert.match(layout, /title:\s*`\$\{SITE_NAME_AR\}/);
+  assert.doesNotMatch(layout, /codex-preview|Starter Project|_sites-preview/);
+  assert.doesNotMatch(page, /SkeletonPreview|react-loading-skeleton|codex-preview/);
+  assert.doesNotMatch(packageJson, /react-loading-skeleton|site-creator-vinext-starter/);
 
-  assert.match(page, /export const metadata:\s*Metadata/);
-  assert.match(page, /"codex-preview": "development"/);
-  assert.match(page, /<SkeletonPreview \/>/);
-  assert.match(layout, /title:\s*"Starter Project"/);
-  assert.doesNotMatch(layout, /codex-preview|_sites-preview|themeColor|\bViewport\b/);
-  assert.doesNotMatch(css, /(^|\s)(html|body)\s*\{/m);
+  assert.match(css, /@media \(max-width:\s*860px\)/);
+  assert.match(css, /@media \(max-width:\s*620px\)/);
+  assert.match(css, /@media \(prefers-reduced-motion:\s*reduce\)/);
+
+  const appManifest = JSON.parse(manifest);
+  assert.equal(appManifest.name, "سيرا — مساحة الذكاء الخاصة بك");
+  assert.equal(appManifest.short_name, "سيرا");
+  assert.match(appManifest.start_url, /^\//);
+  assert.equal(appManifest.display, "standalone");
+  assert.equal(appManifest.lang, "ar");
+  assert.equal(appManifest.dir, "rtl");
 
   await assert.rejects(
-    access(new URL("public/_sites-preview", templateRoot)),
+    access(new URL("app/_sites-preview/SkeletonPreview.tsx", root)),
   );
+  await assert.rejects(access(new URL("app/_sites-preview/preview.css", root)));
 });

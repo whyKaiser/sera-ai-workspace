@@ -1,75 +1,812 @@
 "use client";
 
-import { FormEvent, useMemo, useState } from "react";
+import {
+  FormEvent,
+  KeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
-type Message = { role: "user" | "assistant"; text: string };
+const PRODUCT = {
+  name: "SERA",
+  nameAr: "سيرا",
+  mark: "S",
+  model: "SERA One",
+} as const;
 
-const copy = {
-  ar: { hello: "هلا! أنا نَبض، مساعدك الذكي.", sub: "اسألني، خلّني أبحث في ملفاتك، أو أجيب لك معلومة مباشرة.", placeholder: "اكتب رسالتك...", newChat: "محادثة جديدة", files: "ملفاتي", weather: "طقس الرياض", guest: "وضع الزائر", trial: "متبقي 5 رسائل تجريبية", send: "إرسال", thinking: "لحظة أفكر...", response: "هذه نسخة أولية للواجهة. ربط نموذج الذكاء السحابي سيكون الخطوة التالية بعد إنشاء حساب الاستضافة المجاني.", temp: "درجة الحرارة الآن في الرياض" },
-  en: { hello: "Hi! I’m Nabd, your AI assistant.", sub: "Ask me anything, search your files, or get live information.", placeholder: "Type your message...", newChat: "New chat", files: "My files", weather: "Riyadh weather", guest: "Guest mode", trial: "5 trial messages left", send: "Send", thinking: "Thinking...", response: "This is the first working interface. Cloud AI will be connected after the free hosting account is created.", temp: "Current temperature in Riyadh" },
+const API_BASE = "https://our-ai-core.songokualshareef.workers.dev";
+const TOKEN_KEY = "sera_auth_token";
+const PREFS_KEY = "sera_preferences";
+
+type Language = "ar" | "en";
+type Theme = "dark" | "light";
+type Message = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  state?: "sending" | "complete" | "error";
 };
+type User = { id: string; email: string; name: string; role: string };
+type AccountStatus = "pending" | "approved" | "blocked";
+type AdminUser = User & {
+  status: AccountStatus;
+  created_at: string;
+  messages_today: number;
+};
+type AdminStats = {
+  users: { total: number; pending: number; approved: number; blocked: number };
+  conversations: number;
+  messages: number;
+  requestsToday: number;
+  activeUsersToday: number;
+};
+type Conversation = {
+  id: string;
+  title: string;
+  created_at?: string;
+  updated_at?: string;
+};
+type AuthView = "login" | "register" | null;
+
+class ApiError extends Error {
+  status: number;
+  data: Record<string, unknown>;
+
+  constructor(status: number, data: Record<string, unknown>) {
+    super(String(data.error || "Request failed"));
+    this.status = status;
+    this.data = data;
+  }
+}
+
+function id() {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random()}`;
+}
+
+function cleanTitle(value: string) {
+  const oneLine = value.replace(/\s+/g, " ").trim();
+  return oneLine.length > 38 ? `${oneLine.slice(0, 38)}…` : oneLine;
+}
 
 export default function Home() {
-  const [lang, setLang] = useState<"ar" | "en">("ar");
+  const [lang, setLang] = useState<Language>("ar");
+  const [theme, setTheme] = useState<Theme>("dark");
+  const [ready, setReady] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
-  const t = copy[lang];
-  const direction = lang === "ar" ? "rtl" : "ltr";
-  const remaining = useMemo(() => Math.max(0, 5 - messages.filter(m => m.role === "user").length), [messages]);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [activeConversation, setActiveConversation] = useState<string | null>(null);
+  const [conversationSearch, setConversationSearch] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [remaining, setRemaining] = useState(5);
+  const [token, setToken] = useState<string | null>(null);
+  const [user, setUser] = useState<User | null>(null);
+  const [sessionLoading, setSessionLoading] = useState(true);
+  const [authView, setAuthView] = useState<AuthView>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [authNotice, setAuthNotice] = useState("");
+  const [toast, setToast] = useState("");
+  const [loadingConversation, setLoadingConversation] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [adminStats, setAdminStats] = useState<AdminStats | null>(null);
+  const [adminUsers, setAdminUsers] = useState<AdminUser[]>([]);
+  const [adminFilter, setAdminFilter] = useState<AccountStatus>("pending");
+  const [adminSearch, setAdminSearch] = useState("");
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminError, setAdminError] = useState("");
+  const [adminAction, setAdminAction] = useState<string | null>(null);
+  const [passwordPanelOpen, setPasswordPanelOpen] = useState(false);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordError, setPasswordError] = useState("");
+  const [passwordNotice, setPasswordNotice] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    const text = input.trim();
-    if (!text || busy || remaining === 0) return;
-    setMessages(v => [...v, { role: "user", text }]);
-    setInput(""); setBusy(true);
-    try {
-      const response = await fetch("https://our-ai-core.songokualshareef.workers.dev/chat", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ message: text }),
+  const ar = lang === "ar";
+  const tr = useCallback((arabic: string, english: string) => (ar ? arabic : english), [ar]);
+
+  const request = useCallback(
+    async (path: string, init: RequestInit = {}) => {
+      const response = await fetch(`${API_BASE}${path}`, {
+        ...init,
+        headers: {
+          "content-type": "application/json",
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(init.headers || {}),
+        },
       });
-      const data = await response.json();
-      if (response.status === 429) {
-        setMessages(v => [...v, { role: "assistant", text: lang === "ar" ? "انتهى حد الزائر اليومي. ارجع غدًا أو سجّل الدخول عند تفعيل الحسابات." : "Today's guest limit is used up. Come back tomorrow or sign in once accounts are enabled." }]);
-        setBusy(false);
-        return;
+      const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!response.ok) throw new ApiError(response.status, data);
+      return data;
+    },
+    [token],
+  );
+
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      try {
+        const prefs = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
+        const storedTheme = prefs.theme === "light" ? "light" : "dark";
+        const storedLang = prefs.lang === "en" ? "en" : "ar";
+        setTheme(storedTheme);
+        setLang(storedLang);
+        const storedToken = localStorage.getItem(TOKEN_KEY);
+        setToken(storedToken);
+        setSessionLoading(Boolean(storedToken));
+        const savedLimit = JSON.parse(localStorage.getItem("sera_guest_limit") || "null");
+        if (savedLimit?.date === new Date().toISOString().slice(0, 10)) {
+          setRemaining(Number(savedLimit.remaining ?? 5));
+        }
+      } catch {
+        // Local preferences are optional.
       }
-      if (!response.ok || !data.reply) throw new Error(data.error || "AI unavailable");
-      setMessages(v => [...v, { role: "assistant", text: data.reply }]);
-    } catch {
-      setMessages(v => [...v, { role: "assistant", text: lang === "ar" ? "تعذر الوصول إلى الذكاء الآن، حاول بعد قليل." : "AI is unavailable right now. Please try again shortly." }]);
+      setReady(true);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.lang = lang;
+    document.documentElement.dir = ar ? "rtl" : "ltr";
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ theme, lang }));
+  }, [ar, lang, ready, theme]);
+
+  useEffect(() => {
+    if (!ready) return;
+    if (!token) {
+      return;
     }
-    setBusy(false);
-  }
+    let live = true;
+    Promise.all([request("/me"), request("/conversations")])
+      .then(([me, history]) => {
+        if (!live) return;
+        setUser(me.user as User);
+        setConversations((history.conversations as Conversation[]) || []);
+      })
+      .catch(() => {
+        localStorage.removeItem(TOKEN_KEY);
+        setToken(null);
+        setUser(null);
+      })
+      .finally(() => live && setSessionLoading(false));
+    return () => {
+      live = false;
+    };
+  }, [ready, request, token]);
 
-  async function getWeather() {
-    if (busy || remaining === 0) return;
-    const q = lang === "ar" ? "كيف طقس الرياض الآن؟" : "What is Riyadh weather now?";
-    setMessages(v => [...v, { role: "user", text: q }]); setBusy(true);
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [busy, messages]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(""), 3200);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const visibleConversations = useMemo(() => {
+    const query = conversationSearch.trim().toLocaleLowerCase();
+    return query
+      ? conversations.filter((conversation) => conversation.title.toLocaleLowerCase().includes(query))
+      : conversations;
+  }, [conversationSearch, conversations]);
+
+  const visibleAdminUsers = useMemo(() => {
+    const query = adminSearch.trim().toLocaleLowerCase();
+    return adminUsers.filter((account) => {
+      if (account.status !== adminFilter) return false;
+      return !query || account.name.toLocaleLowerCase().includes(query) || account.email.toLocaleLowerCase().includes(query);
+    });
+  }, [adminFilter, adminSearch, adminUsers]);
+
+  const loadAdmin = useCallback(async () => {
+    setAdminLoading(true);
+    setAdminError("");
     try {
-      const res = await fetch("https://api.open-meteo.com/v1/forecast?latitude=24.7136&longitude=46.6753&current=temperature_2m,wind_speed_10m&timezone=Asia%2FRiyadh");
-      const data = await res.json();
-      const answer = lang === "ar" ? `${t.temp} ${data.current.temperature_2m}°م، وسرعة الرياح ${data.current.wind_speed_10m} كم/س.` : `${t.temp}: ${data.current.temperature_2m}°C, wind ${data.current.wind_speed_10m} km/h.`;
-      setMessages(v => [...v, { role: "assistant", text: answer }]);
-    } catch { setMessages(v => [...v, { role: "assistant", text: lang === "ar" ? "تعذر جلب الطقس الآن." : "Weather is unavailable right now." }]); }
-    setBusy(false);
+      const [statsData, usersData] = await Promise.all([
+        request("/admin/stats"),
+        request("/admin/users?limit=100"),
+      ]);
+      setAdminStats(statsData as unknown as AdminStats);
+      setAdminUsers((usersData.users as AdminUser[]) || []);
+    } catch {
+      setAdminError(tr("تعذّر تحميل لوحة الإدارة. حاول مرة أخرى.", "Could not load the admin dashboard. Please try again."));
+    } finally {
+      setAdminLoading(false);
+    }
+  }, [request, tr]);
+
+  function openAdmin() {
+    setAdminOpen(true);
+    void loadAdmin();
   }
 
-  return <main dir={direction}>
-    <aside>
-      <div className="brand"><span className="brandMark">ن</span><strong>نَبض <small>BETA</small></strong></div>
-      <button className="new" onClick={() => setMessages([])}>＋ {t.newChat}</button>
-      <nav><button className="active">✦ {t.newChat}</button><button>▤ {t.files}</button><button onClick={getWeather}>☀ {t.weather}</button></nav>
-      <div className="account"><span className="avatar">ز</span><div><b>{t.guest}</b><small>{remaining} / 5</small></div><span>•••</span></div>
-    </aside>
-    <section className="chat">
-      <header><button className="mobileMenu">☰</button><div className="status"><i /> Nabd Mini</div><button className="language" onClick={() => setLang(lang === "ar" ? "en" : "ar")}>{lang === "ar" ? "English" : "العربية"}</button></header>
-      <div className="conversation">
-        {messages.length === 0 ? <div className="welcome"><div className="orb">ن</div><h1>{t.hello}</h1><p>{t.sub}</p><div className="suggestions"><button onClick={getWeather}>☀<b>{t.weather}</b><small>معلومات مباشرة</small></button><button><span>▤</span><b>{t.files}</b><small>PDF, Word, TXT</small></button></div></div> : <div className="messages">{messages.map((m,i)=><div key={i} className={`message ${m.role}`}><span>{m.role === "assistant" ? "ن" : "ز"}</span><p>{m.text}</p></div>)}{busy && <div className="message assistant"><span>ن</span><p>{t.thinking}</p></div>}</div>}
-      </div>
-      <div className="composer"><form onSubmit={submit}><textarea aria-label={t.placeholder} value={input} onChange={e=>setInput(e.target.value)} placeholder={t.placeholder} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault(); e.currentTarget.form?.requestSubmit();}}}/><button aria-label={t.send}>↑</button></form><small>{remaining} {t.trial.replace("5", "")} · قد يخطئ نَبض، تحقق من المعلومات المهمة</small></div>
-    </section>
-  </main>;
+  async function changeAccountStatus(account: AdminUser, status: AccountStatus) {
+    const verb = status === "approved" ? tr("قبول", "approve") : status === "blocked" ? tr("حظر", "block") : tr("إعادة للمراجعة", "move back to pending");
+    if (!window.confirm(tr(`هل تريد ${verb} حساب ${account.name}؟`, `Are you sure you want to ${verb} ${account.name}'s account?`))) return;
+    setAdminAction(account.id);
+    setAdminError("");
+    try {
+      await request(`/admin/users/${account.id}`, { method: "PATCH", body: JSON.stringify({ status }) });
+      setAdminUsers((current) => current.map((item) => item.id === account.id ? { ...item, status } : item));
+      setAdminStats((current) => {
+        if (!current) return current;
+        return {
+          ...current,
+          users: {
+            ...current.users,
+            [account.status]: Math.max(0, Number(current.users[account.status] || 0) - 1),
+            [status]: Number(current.users[status] || 0) + 1,
+          },
+        };
+      });
+      setToast(status === "approved" ? tr("تم قبول المستخدم", "User approved") : status === "blocked" ? tr("تم حظر المستخدم", "User blocked") : tr("أُعيد الحساب للمراجعة", "Account moved to pending"));
+    } catch {
+      setAdminError(tr("لم يكتمل الإجراء. أعد المحاولة.", "The action could not be completed. Try again."));
+    } finally {
+      setAdminAction(null);
+    }
+  }
+
+  async function deleteAccount(account: AdminUser) {
+    if (!window.confirm(tr(`حذف حساب ${account.name} نهائيًا مع محادثاته؟ لا يمكن التراجع.`, `Permanently delete ${account.name}'s account and conversations? This cannot be undone.`))) return;
+    setAdminAction(account.id);
+    setAdminError("");
+    try {
+      await request(`/admin/users/${account.id}`, { method: "DELETE" });
+      setAdminUsers((current) => current.filter((item) => item.id !== account.id));
+      setAdminStats((current) => current ? {
+        ...current,
+        users: {
+          ...current.users,
+          total: Math.max(0, Number(current.users.total || 0) - 1),
+          [account.status]: Math.max(0, Number(current.users[account.status] || 0) - 1),
+        },
+      } : current);
+      setToast(tr("تم حذف الحساب", "Account deleted"));
+    } catch {
+      setAdminError(tr("تعذّر حذف الحساب. أعد المحاولة.", "Could not delete the account. Try again."));
+    } finally {
+      setAdminAction(null);
+    }
+  }
+
+  async function changePassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const currentPassword = String(data.get("currentPassword") || "");
+    const newPassword = String(data.get("newPassword") || "");
+    const confirmPassword = String(data.get("confirmPassword") || "");
+    setPasswordError("");
+    setPasswordNotice("");
+    if (newPassword !== confirmPassword) {
+      setPasswordError(tr("كلمتا المرور الجديدتان غير متطابقتين.", "The new passwords do not match."));
+      return;
+    }
+    setPasswordBusy(true);
+    try {
+      await request("/auth/change-password", { method: "POST", body: JSON.stringify({ currentPassword, newPassword }) });
+      form.reset();
+      setPasswordNotice(tr("تم تحديث كلمة المرور بنجاح.", "Your password was updated successfully."));
+    } catch (error) {
+      setPasswordError(error instanceof ApiError && error.status === 401
+        ? tr("كلمة المرور الحالية غير صحيحة.", "Your current password is incorrect.")
+        : tr("تعذّر تحديث كلمة المرور. حاول مرة أخرى.", "Could not update your password. Try again."));
+    } finally {
+      setPasswordBusy(false);
+    }
+  }
+
+  function updateRemaining(value: number) {
+    setRemaining(value);
+    localStorage.setItem(
+      "sera_guest_limit",
+      JSON.stringify({ date: new Date().toISOString().slice(0, 10), remaining: value }),
+    );
+  }
+
+  function newChat() {
+    abortRef.current?.abort();
+    setBusy(false);
+    setMessages([]);
+    setActiveConversation(null);
+    setSidebarOpen(false);
+    window.setTimeout(() => textareaRef.current?.focus(), 80);
+  }
+
+  async function openConversation(conversation: Conversation) {
+    setSidebarOpen(false);
+    if (conversation.id.startsWith("local-")) {
+      if (conversation.id !== activeConversation) {
+        setToast(tr("هذه المحادثة لم تُحفظ بعد", "This conversation has not been saved yet"));
+      }
+      return;
+    }
+    setActiveConversation(conversation.id);
+    setLoadingConversation(true);
+    try {
+      const data = await request(`/conversations/${conversation.id}`);
+      const items = ((data.messages as Array<{ id?: string; role: string; content: string }>) || []).map(
+        (message) => ({
+          id: message.id || id(),
+          role: message.role === "user" ? "user" : "assistant",
+          content: message.content,
+          state: "complete",
+        }) as Message,
+      );
+      setMessages(items);
+    } catch {
+      setMessages([]);
+      setToast(tr("تعذّر تحميل هذه المحادثة الآن", "Could not load this conversation"));
+    } finally {
+      setLoadingConversation(false);
+    }
+  }
+
+  async function revealAssistant(text: string, messageId: string, signal: AbortSignal) {
+    const parts = text.split(/(\s+)/);
+    let rendered = "";
+    for (let index = 0; index < parts.length; index += 4) {
+      if (signal.aborted) break;
+      rendered += parts.slice(index, index + 4).join("");
+      const snapshot = rendered;
+      setMessages((current) =>
+        current.map((message) =>
+          message.id === messageId ? { ...message, content: snapshot } : message,
+        ),
+      );
+      await new Promise((resolve) => window.setTimeout(resolve, 16));
+    }
+    setMessages((current) =>
+      current.map((message) =>
+        message.id === messageId ? { ...message, content: signal.aborted ? rendered : text } : message,
+      ),
+    );
+  }
+
+  async function runPrompt(prompt: string, baseMessages?: Message[], repeat = false) {
+    const clean = prompt.trim();
+    if (!clean || busy) return;
+    if (!user && remaining <= 0) {
+      setToast(tr("انتهت رسائل التجربة اليوم — سجّل الدخول للمتابعة", "Today’s guest messages are finished — sign in to continue"));
+      setAuthView("login");
+      return;
+    }
+
+    const currentMessages = baseMessages ?? messages;
+    const userMessage: Message = { id: id(), role: "user", content: clean, state: "complete" };
+    const nextMessages = repeat ? currentMessages : [...currentMessages, userMessage];
+    setMessages(nextMessages);
+    setInput("");
+    setBusy(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    if (!activeConversation) {
+      const localConversation = { id: `local-${id()}`, title: cleanTitle(clean), updated_at: new Date().toISOString() };
+      setActiveConversation(localConversation.id);
+      setConversations((current) => [localConversation, ...current]);
+    }
+
+    try {
+      const data = await request("/chat", {
+        method: "POST",
+        signal: controller.signal,
+        body: JSON.stringify({
+          message: clean,
+          conversation_id: activeConversation,
+          history: nextMessages.slice(-12).map(({ role, content }) => ({ role, content })),
+        }),
+      });
+      if (typeof data.remaining === "number") updateRemaining(data.remaining);
+      const assistantId = id();
+      setMessages((current) => [
+        ...current,
+        { id: assistantId, role: "assistant", content: "", state: "complete" },
+      ]);
+      await revealAssistant(String(data.reply || ""), assistantId, controller.signal);
+      if (data.conversation_id && String(data.conversation_id) !== activeConversation) {
+        const serverConversationId = String(data.conversation_id);
+        setActiveConversation(serverConversationId);
+        setConversations((current) =>
+          current.map((conversation) =>
+            conversation.id.startsWith("local-") && conversation.title === cleanTitle(clean)
+              ? { ...conversation, id: serverConversationId }
+              : conversation,
+          ),
+        );
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      if (error instanceof ApiError && error.status === 429) {
+        updateRemaining(0);
+        setToast(tr("وصلت للحد اليومي للتجربة", "You reached today’s guest limit"));
+        setAuthView("login");
+      } else {
+        setMessages((current) => [
+          ...current,
+          {
+            id: id(),
+            role: "assistant",
+            content: tr(
+              "واجهت مشكلة في الاتصال. جرّب مرة ثانية بعد لحظات.",
+              "I hit a connection issue. Please try again in a moment.",
+            ),
+            state: "error",
+          },
+        ]);
+      }
+    } finally {
+      setBusy(false);
+      abortRef.current = null;
+    }
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    void runPrompt(input);
+  }
+
+  function handleComposerKey(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      event.currentTarget.form?.requestSubmit();
+    }
+  }
+
+  async function regenerate() {
+    if (busy) return;
+    const lastUserIndex = messages.map((message) => message.role).lastIndexOf("user");
+    if (lastUserIndex < 0) return;
+    const base = messages.slice(0, lastUserIndex + 1);
+    const prompt = base[lastUserIndex].content;
+    setMessages(base);
+    await runPrompt(prompt, base, true);
+  }
+
+  async function weather() {
+    if (busy) return;
+    const question = tr("كيف أجواء الرياض الآن؟", "What is Riyadh weather like now?");
+    setMessages((current) => [...current, { id: id(), role: "user", content: question }]);
+    setBusy(true);
+    try {
+      const response = await fetch(
+        "https://api.open-meteo.com/v1/forecast?latitude=24.7136&longitude=46.6753&current=temperature_2m,apparent_temperature,wind_speed_10m&timezone=Asia%2FRiyadh",
+      );
+      if (!response.ok) throw new Error();
+      const data = (await response.json()) as {
+        current: { temperature_2m: number; apparent_temperature: number; wind_speed_10m: number };
+      };
+      const current = data.current;
+      const answer = tr(
+        `الرياض الآن ${Math.round(current.temperature_2m)}°، والمحسوسة ${Math.round(current.apparent_temperature)}°، وسرعة الرياح ${Math.round(current.wind_speed_10m)} كم/س.`,
+        `Riyadh is ${Math.round(current.temperature_2m)}°C now, feels like ${Math.round(current.apparent_temperature)}°C, with ${Math.round(current.wind_speed_10m)} km/h winds.`,
+      );
+      setMessages((items) => [...items, { id: id(), role: "assistant", content: answer }]);
+    } catch {
+      setMessages((items) => [
+        ...items,
+        { id: id(), role: "assistant", content: tr("تعذّر جلب الطقس الآن.", "Weather is unavailable right now."), state: "error" },
+      ]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function attachTextFile(file: File | undefined) {
+    if (!file) return;
+    if (file.size > 120_000 || !/\.(txt|md|csv|json)$/i.test(file.name)) {
+      setToast(tr("حاليًا ندعم الملفات النصية الصغيرة فقط", "Small text files are supported for now"));
+      return;
+    }
+    const text = await file.text();
+    setInput((current) => `${current}${current ? "\n\n" : ""}${tr("حلّل الملف", "Analyze file")} «${file.name}»:\n${text.slice(0, 1400)}`);
+    textareaRef.current?.focus();
+  }
+
+  async function authenticate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setAuthError("");
+    setAuthNotice("");
+    setAuthBusy(true);
+    const form = new FormData(event.currentTarget);
+    const body = {
+      name: String(form.get("name") || ""),
+      email: String(form.get("email") || ""),
+      password: String(form.get("password") || ""),
+    };
+    try {
+      if (authView === "register") {
+        await request("/auth/register", { method: "POST", body: JSON.stringify(body) });
+        setAuthNotice(tr("وصل طلبك. سنخبرك بعد الموافقة على الحساب.", "Request received. You can sign in after approval."));
+      } else {
+        const data = await request("/auth/login", { method: "POST", body: JSON.stringify(body) });
+        const nextToken = String(data.token);
+        localStorage.setItem(TOKEN_KEY, nextToken);
+        setToken(nextToken);
+        setUser(data.user as User);
+        setAuthView(null);
+        setToast(tr("أهلًا بعودتك", "Welcome back"));
+      }
+    } catch (error) {
+      if (error instanceof ApiError && error.message === "pending") {
+        setAuthError(tr("حسابك بانتظار الموافقة", "Your account is awaiting approval"));
+      } else if (error instanceof ApiError && error.message === "blocked") {
+        setAuthError(tr("هذا الحساب موقوف", "This account is blocked"));
+      } else if (error instanceof ApiError && error.status === 409) {
+        setAuthError(tr("البريد مسجّل مسبقًا", "This email is already registered"));
+      } else {
+        setAuthError(tr("تحقق من البيانات وحاول مرة أخرى", "Check your details and try again"));
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  function logout() {
+    localStorage.removeItem(TOKEN_KEY);
+    setToken(null);
+    setUser(null);
+    setConversations([]);
+    newChat();
+    setToast(tr("تم تسجيل الخروج", "Signed out"));
+  }
+
+  return (
+    <main className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""}`} dir={ar ? "rtl" : "ltr"}>
+      <div className={`mobile-scrim ${sidebarOpen ? "visible" : ""}`} onClick={() => setSidebarOpen(false)} />
+
+      <aside className={`sidebar ${sidebarOpen ? "mobile-open" : ""}`}>
+        <div className="sidebar-top">
+          <div className="brand-lockup" aria-label={`${PRODUCT.name} AI`}>
+            <span className="brand-mark"><i />{PRODUCT.mark}</span>
+            <span className="brand-name"><b>{ar ? PRODUCT.nameAr : PRODUCT.name}</b><small>AI workspace</small></span>
+          </div>
+          <button className="icon-button sidebar-toggle" onClick={() => setSidebarCollapsed((value) => !value)} aria-label={tr("طي القائمة", "Collapse sidebar")}>‹</button>
+          <button className="icon-button mobile-close" onClick={() => setSidebarOpen(false)} aria-label={tr("إغلاق", "Close")}>×</button>
+        </div>
+
+        <button className="new-chat" onClick={newChat}><span>＋</span><b>{tr("محادثة جديدة", "New chat")}</b><kbd>Ctrl K</kbd></button>
+
+        <div className="history-search">
+          <span>⌕</span>
+          <input value={conversationSearch} onChange={(event) => setConversationSearch(event.target.value)} placeholder={tr("ابحث في محادثاتك", "Search conversations")} aria-label={tr("بحث", "Search")} />
+        </div>
+
+        <div className="history" aria-label={tr("المحادثات", "Conversations")}>
+          <p className="section-label">{tr("الأخيرة", "RECENT")}</p>
+          {sessionLoading ? (
+            <div className="history-skeleton"><i /><i /><i /></div>
+          ) : visibleConversations.length ? (
+            visibleConversations.map((conversation) => (
+              <button key={conversation.id} className={activeConversation === conversation.id ? "selected" : ""} onClick={() => void openConversation(conversation)}>
+                <span>◌</span><b>{conversation.title}</b><i>•••</i>
+              </button>
+            ))
+          ) : (
+            <div className="empty-history"><span>✦</span><p>{user ? tr("ابدأ أول فكرة", "Start your first idea") : tr("سجّل الدخول لحفظ محادثاتك", "Sign in to save conversations")}</p></div>
+          )}
+        </div>
+
+        <div className="sidebar-footer">
+          {user?.role === "admin" && (
+            <button className="utility-row admin-entry" onClick={() => { setSidebarOpen(false); openAdmin(); }}>
+              <span>⌘</span><b>{tr("لوحة الإدارة", "Admin dashboard")}</b><small>{Number(adminStats?.users.pending || 0) || "ADMIN"}</small>
+            </button>
+          )}
+          <button className="utility-row" onClick={() => fileRef.current?.click()}><span>⌁</span><b>{tr("إضافة ملف نصي", "Add text file")}</b><small>TXT</small></button>
+          <input ref={fileRef} className="sr-only" type="file" accept=".txt,.md,.csv,.json" onChange={(event) => void attachTextFile(event.target.files?.[0])} />
+          {user ? (
+            <div className="account-row">
+              <span className="avatar">{user.name.slice(0, 1).toUpperCase()}</span>
+              <span><b>{user.name}</b><small>{user.email}</small></span>
+              <button onClick={logout} aria-label={tr("تسجيل الخروج", "Sign out")}>↗</button>
+            </div>
+          ) : (
+            <button className="account-row guest" onClick={() => setAuthView("login")}>
+              <span className="avatar">◉</span><span><b>{tr("وضع الزائر", "Guest mode")}</b><small>{tr(`${remaining} رسائل متبقية`, `${remaining} messages left`)}</small></span><i>›</i>
+            </button>
+          )}
+        </div>
+      </aside>
+
+      <section className="workspace">
+        <header className="topbar">
+          <div className="topbar-start">
+            <button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label={tr("فتح القائمة", "Open menu")}>☰</button>
+            <button className="model-button"><span>{PRODUCT.model}</span><i>⌄</i></button>
+            <span className="live-status"><i />{tr("متصل", "Online")}</span>
+          </div>
+          <div className="topbar-actions">
+            {user?.role === "admin" && <button className="admin-top-button" onClick={openAdmin}><span>⌘</span><b>{tr("الإدارة", "Admin")}</b>{Number(adminStats?.users.pending || 0) > 0 && <i>{Number(adminStats?.users.pending || 0)}</i>}</button>}
+            {!user && !sessionLoading && <button className="signin-button" onClick={() => setAuthView("login")}>{tr("تسجيل الدخول", "Sign in")}</button>}
+            <button className="icon-button" onClick={() => setLang(ar ? "en" : "ar")} aria-label={tr("English", "العربية")}>{ar ? "EN" : "ع"}</button>
+            <button className="icon-button theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label={tr("تغيير المظهر", "Toggle theme")}><span>{theme === "dark" ? "☼" : "◐"}</span></button>
+          </div>
+        </header>
+
+        <div className="conversation" aria-live="polite">
+          {loadingConversation ? (
+            <div className="conversation-loader"><i /><p>{tr("نسترجع المحادثة…", "Loading conversation…")}</p></div>
+          ) : messages.length === 0 ? (
+            <section className="welcome">
+              <div className="ambient-orb"><span>{PRODUCT.mark}</span><i /><i /></div>
+              <p className="eyebrow"><span>✦</span>{tr("فكّر، اكتب، وأنجز", "THINK, CREATE, MOVE")}</p>
+              <h1>{tr("وش نقدر ننجز اليوم؟", "What should we make today?")}</h1>
+              <p className="welcome-copy">{tr("مساحة ذكية تساعدك تحوّل الفكرة إلى نتيجة — بسرعة، وضوح، وبأسلوبك.", "A focused AI space that turns ideas into clear, useful results — in your own style.")}</p>
+              <div className="prompt-grid">
+                <button onClick={() => setInput(tr("رتّب لي أفكاري عن ", "Help me organize my thoughts about "))}><span className="prompt-icon violet">✦</span><b>{tr("رتّب أفكاري", "Organize ideas")}</b><small>{tr("حوّل الفوضى لخطة واضحة", "Turn a rough idea into a plan")}</small><i>↗</i></button>
+                <button onClick={() => setInput(tr("اكتب لي مسودة احترافية عن ", "Write a polished draft about "))}><span className="prompt-icon blue">◇</span><b>{tr("اكتب مسودة", "Write a draft")}</b><small>{tr("رسالة، محتوى، أو تقرير", "Messages, content, or reports")}</small><i>↗</i></button>
+                <button onClick={() => setInput(tr("اشرح لي ببساطة: ", "Explain this simply: "))}><span className="prompt-icon amber">≋</span><b>{tr("اشرح ببساطة", "Explain simply")}</b><small>{tr("فهم أسرع بدون تعقيد", "Learn without the jargon")}</small><i>↗</i></button>
+                <button onClick={() => void weather()}><span className="prompt-icon cyan">☼</span><b>{tr("طقس الرياض", "Riyadh weather")}</b><small>{tr("معلومة مباشرة الآن", "Live conditions right now")}</small><i>↗</i></button>
+              </div>
+            </section>
+          ) : (
+            <div className="message-list">
+              {messages.map((message, index) => (
+                <article key={message.id} className={`message ${message.role} ${message.state === "error" ? "error" : ""}`}>
+                  {message.role === "assistant" && <span className="message-avatar">{PRODUCT.mark}</span>}
+                  <div className="message-content">
+                    <div className="message-meta"><b>{message.role === "assistant" ? (ar ? PRODUCT.nameAr : PRODUCT.name) : tr("أنت", "You")}</b>{message.state === "error" && <small>{tr("تعذّر الاتصال", "Connection issue")}</small>}</div>
+                    <p>{message.content || <span className="typing"><i /><i /><i /></span>}</p>
+                    {message.role === "assistant" && message.content && (
+                      <div className="message-actions">
+                        <button onClick={() => { void navigator.clipboard.writeText(message.content); setToast(tr("تم النسخ", "Copied")); }} aria-label={tr("نسخ", "Copy")}>▢</button>
+                        {index === messages.length - 1 && <button onClick={() => void regenerate()} aria-label={tr("إعادة المحاولة", "Regenerate")}>↻</button>}
+                      </div>
+                    )}
+                  </div>
+                </article>
+              ))}
+              {busy && !messages.some((message) => message.role === "assistant" && message.content === "") && (
+                <article className="message assistant"><span className="message-avatar">{PRODUCT.mark}</span><div className="message-content"><div className="message-meta"><b>{ar ? PRODUCT.nameAr : PRODUCT.name}</b></div><p><span className="typing"><i /><i /><i /></span></p></div></article>
+              )}
+              <div ref={endRef} />
+            </div>
+          )}
+        </div>
+
+        <footer className="composer-wrap">
+          <form className="composer" onSubmit={submit}>
+            <button type="button" className="attach" onClick={() => fileRef.current?.click()} aria-label={tr("إرفاق ملف", "Attach file")}>＋</button>
+            <textarea ref={textareaRef} value={input} onChange={(event) => { setInput(event.target.value); event.target.style.height = "auto"; event.target.style.height = `${Math.min(event.target.scrollHeight, 180)}px`; }} onKeyDown={handleComposerKey} placeholder={tr(`اسأل ${PRODUCT.nameAr} أي شيء…`, `Ask ${PRODUCT.name} anything…`)} rows={1} maxLength={2000} aria-label={tr("اكتب رسالتك", "Write a message")} />
+            <div className="composer-controls">
+              <span className="character-count">{input.length > 1600 ? `${input.length}/2000` : ""}</span>
+              {busy ? <button type="button" className="send stop" onClick={() => abortRef.current?.abort()} aria-label={tr("إيقاف", "Stop")}><i /></button> : <button type="submit" className="send" disabled={!input.trim() || (!user && remaining <= 0)} aria-label={tr("إرسال", "Send")}>↑</button>}
+            </div>
+          </form>
+          <div className="composer-note"><span>{user ? tr("محادثاتك محفوظة بأمان", "Your chats are saved securely") : tr(`${remaining} من 5 رسائل تجريبية متبقية`, `${remaining} of 5 guest messages remaining`)}</span><i>•</i><span>{tr("تحقق من المعلومات المهمة", "Check important information")}</span></div>
+        </footer>
+      </section>
+
+      {adminOpen && user?.role === "admin" && (
+        <div className="modal-layer admin-layer" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAdminOpen(false); }}>
+          <section className="admin-modal" role="dialog" aria-modal="true" aria-labelledby="admin-title">
+            <header className="admin-header">
+              <div>
+                <p className="admin-eyebrow"><span />{tr("مساحة التحكم", "CONTROL CENTER")}</p>
+                <h2 id="admin-title">{tr("لوحة إدارة سيرا", "SERA admin dashboard")}</h2>
+                <p>{tr("راقب النشاط وأدر صلاحيات الوصول من مكان واحد.", "Monitor activity and manage access from one place.")}</p>
+              </div>
+              <div className="admin-header-actions">
+                <button className={`admin-password-toggle ${passwordPanelOpen ? "active" : ""}`} onClick={() => { setPasswordPanelOpen((value) => !value); setPasswordError(""); setPasswordNotice(""); }} aria-label={tr("تغيير كلمة المرور", "Change password")}><span>◇</span><b>{tr("الأمان", "Security")}</b></button>
+                <button className="admin-refresh" onClick={() => void loadAdmin()} disabled={adminLoading} aria-label={tr("تحديث", "Refresh")}>↻</button>
+                <button className="modal-close admin-close" onClick={() => setAdminOpen(false)} aria-label={tr("إغلاق", "Close")}>×</button>
+              </div>
+            </header>
+
+            {passwordPanelOpen && (
+              <form className="admin-password-panel" onSubmit={changePassword}>
+                <div><b>{tr("تغيير كلمة المرور", "Change password")}</b><small>{tr("استخدم كلمة قوية لا تستعملها في مكان آخر.", "Use a strong password you do not use elsewhere.")}</small></div>
+                <label><span>{tr("الحالية", "Current")}</span><input name="currentPassword" type="password" autoComplete="current-password" minLength={8} required placeholder="••••••••" /></label>
+                <label><span>{tr("الجديدة", "New")}</span><input name="newPassword" type="password" autoComplete="new-password" minLength={10} required placeholder="••••••••••" /></label>
+                <label><span>{tr("تأكيد الجديدة", "Confirm")}</span><input name="confirmPassword" type="password" autoComplete="new-password" minLength={10} required placeholder="••••••••••" /></label>
+                <button disabled={passwordBusy}>{passwordBusy ? <span className="admin-action-loader" /> : tr("حفظ", "Save")}</button>
+                {(passwordError || passwordNotice) && <p className={passwordError ? "error" : "success"}>{passwordError || passwordNotice}</p>}
+              </form>
+            )}
+
+            {adminLoading && !adminStats ? (
+              <div className="admin-loading"><span className="button-loader" /><p>{tr("نجهّز أحدث البيانات…", "Loading the latest data…")}</p></div>
+            ) : (
+              <>
+                <div className="admin-stats" aria-label={tr("إحصاءات الاستخدام", "Usage statistics")}>
+                  <article><span className="stat-icon violet">◎</span><div><small>{tr("المستخدمون", "Total users")}</small><strong>{Number(adminStats?.users.total || 0).toLocaleString(ar ? "ar-SA" : "en-US")}</strong></div></article>
+                  <article><span className="stat-icon amber">◷</span><div><small>{tr("بانتظار القبول", "Awaiting review")}</small><strong>{Number(adminStats?.users.pending || 0).toLocaleString(ar ? "ar-SA" : "en-US")}</strong></div></article>
+                  <article><span className="stat-icon cyan">↗</span><div><small>{tr("طلبات اليوم", "Requests today")}</small><strong>{Number(adminStats?.requestsToday || 0).toLocaleString(ar ? "ar-SA" : "en-US")}</strong></div></article>
+                  <article><span className="stat-icon green">●</span><div><small>{tr("نشطون اليوم", "Active today")}</small><strong>{Number(adminStats?.activeUsersToday || 0).toLocaleString(ar ? "ar-SA" : "en-US")}</strong></div></article>
+                </div>
+
+                <div className="admin-users-panel">
+                  <div className="admin-users-toolbar">
+                    <div>
+                      <h3>{tr("إدارة المستخدمين", "User management")}</h3>
+                      <p>{tr(`${Number(adminStats?.conversations || 0)} محادثة و${Number(adminStats?.messages || 0)} رسالة محفوظة`, `${Number(adminStats?.conversations || 0)} conversations and ${Number(adminStats?.messages || 0)} saved messages`)}</p>
+                    </div>
+                    <label className="admin-search"><span>⌕</span><input value={adminSearch} onChange={(event) => setAdminSearch(event.target.value)} placeholder={tr("ابحث بالاسم أو البريد", "Search name or email")} aria-label={tr("بحث المستخدمين", "Search users")} /></label>
+                  </div>
+
+                  <div className="admin-tabs" role="tablist" aria-label={tr("حالة الحساب", "Account status")}>
+                    {(["pending", "approved", "blocked"] as AccountStatus[]).map((status) => (
+                      <button key={status} role="tab" aria-selected={adminFilter === status} className={adminFilter === status ? "active" : ""} onClick={() => setAdminFilter(status)}>
+                        <span className={`status-dot ${status}`} />
+                        {status === "pending" ? tr("بانتظار القبول", "Pending") : status === "approved" ? tr("مقبولون", "Approved") : tr("محظورون", "Blocked")}
+                        <i>{Number(adminStats?.users[status] || 0)}</i>
+                      </button>
+                    ))}
+                  </div>
+
+                  {adminError && <div className="admin-error" role="alert"><span>!</span><p>{adminError}</p><button onClick={() => void loadAdmin()}>{tr("إعادة المحاولة", "Retry")}</button></div>}
+
+                  <div className="admin-user-list">
+                    {visibleAdminUsers.length ? visibleAdminUsers.map((account) => {
+                      const acting = adminAction === account.id;
+                      return (
+                        <article className="admin-user-card" key={account.id} aria-busy={acting}>
+                          <span className="admin-avatar">{account.name.slice(0, 1).toUpperCase()}</span>
+                          <div className="admin-user-identity">
+                            <div><b>{account.name}</b>{account.role === "admin" && <em>{tr("مدير", "Admin")}</em>}</div>
+                            <small>{account.email}</small>
+                          </div>
+                          <div className="admin-user-meta"><span>{Number(account.messages_today || 0)} {tr("رسالة اليوم", "today")}</span><small>{new Intl.DateTimeFormat(ar ? "ar-SA" : "en-US", { day: "numeric", month: "short", year: "numeric" }).format(new Date(account.created_at))}</small></div>
+                          <div className="admin-user-actions">
+                            {acting ? <span className="admin-action-loader" /> : (
+                              <>
+                                {account.status !== "approved" && <button className="approve" onClick={() => void changeAccountStatus(account, "approved")}>{tr("قبول", "Approve")}</button>}
+                                {account.status === "approved" && account.id !== user.id && <button className="block" onClick={() => void changeAccountStatus(account, "blocked")}>{tr("حظر", "Block")}</button>}
+                                {account.status === "blocked" && <button className="pending" onClick={() => void changeAccountStatus(account, "pending")}>{tr("للمراجعة", "Review")}</button>}
+                                {account.id !== user.id && <button className="delete" onClick={() => void deleteAccount(account)} aria-label={tr(`حذف ${account.name}`, `Delete ${account.name}`)}>⌫</button>}
+                              </>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    }) : (
+                      <div className="admin-empty"><span>✓</span><h4>{tr("القائمة مرتبة", "All clear")}</h4><p>{adminSearch ? tr("لا توجد نتائج مطابقة لبحثك.", "No accounts match your search.") : tr("لا توجد حسابات بهذه الحالة حاليًا.", "There are no accounts with this status.")}</p></div>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+      )}
+
+      {authView && (
+        <div className="modal-layer" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAuthView(null); }}>
+          <section className="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+            <button className="modal-close" onClick={() => setAuthView(null)} aria-label={tr("إغلاق", "Close")}>×</button>
+            <div className="auth-brand"><span className="brand-mark"><i />{PRODUCT.mark}</span></div>
+            <p className="auth-eyebrow">{authView === "login" ? tr("مرحبًا بعودتك", "WELCOME BACK") : tr("انضم للمساحة", "JOIN THE SPACE")}</p>
+            <h2 id="auth-title">{authView === "login" ? tr(`ادخل إلى ${PRODUCT.nameAr}`, `Sign in to ${PRODUCT.name}`) : tr("أنشئ حسابك", "Create your account")}</h2>
+            <p className="auth-copy">{authView === "login" ? tr("كمّل محادثاتك من أي جهاز.", "Continue your conversations on any device.") : tr("الحسابات الجديدة تحتاج موافقة للحفاظ على جودة التجربة.", "New accounts are reviewed to keep the experience fast and focused.")}</p>
+            <form onSubmit={authenticate}>
+              {authView === "register" && <label><span>{tr("الاسم", "Name")}</span><input name="name" type="text" autoComplete="name" minLength={2} required placeholder={tr("كيف نناديك؟", "Your name")} /></label>}
+              <label><span>{tr("البريد الإلكتروني", "Email")}</span><input name="email" type="email" autoComplete="email" required placeholder="name@example.com" /></label>
+              <label><span>{tr("كلمة المرور", "Password")}</span><input name="password" type="password" autoComplete={authView === "login" ? "current-password" : "new-password"} minLength={8} required placeholder="••••••••" /></label>
+              {authError && <p className="form-message error">{authError}</p>}
+              {authNotice && <p className="form-message success">{authNotice}</p>}
+              <button className="auth-submit" disabled={authBusy}>{authBusy ? <span className="button-loader" /> : authView === "login" ? tr("دخول", "Sign in") : tr("إرسال طلب الانضمام", "Request access")}</button>
+            </form>
+            <p className="auth-switch">{authView === "login" ? tr("ما عندك حساب؟", "New here?") : tr("عندك حساب؟", "Already have an account?")} <button onClick={() => { setAuthView(authView === "login" ? "register" : "login"); setAuthError(""); setAuthNotice(""); }}>{authView === "login" ? tr("اطلب الانضمام", "Request access") : tr("سجّل الدخول", "Sign in")}</button></p>
+          </section>
+        </div>
+      )}
+
+      {toast && <div className="toast" role="status"><span>✓</span>{toast}</div>}
+    </main>
+  );
 }
