@@ -308,41 +308,56 @@ button:disabled {
   letter-spacing: .12em;
 }
 
-.history > button {
+.history-item {
+  position: relative;
   width: 100%;
   height: 40px;
   display: flex;
   align-items: center;
-  gap: 9px;
   margin-bottom: 3px;
-  padding: 0 10px;
-  overflow: hidden;
   border-radius: 10px;
-  background: transparent;
-  color: var(--muted);
-  text-align: start;
   transition: background 140ms ease, color 140ms ease;
 }
 
-.history > button:hover,
-.history > button.selected {
+.history-item:hover,
+.history-item.selected {
   background: var(--surface-strong);
   color: var(--text);
 }
 
-.history > button.selected {
+.history-item.selected {
   box-shadow: inset 2px 0 var(--accent);
 }
 
-[dir="rtl"] .history > button.selected {
+[dir="rtl"] .history-item.selected {
   box-shadow: inset -2px 0 var(--accent);
 }
 
-.history > button span {
+.history-open {
+  min-width: 0;
+  height: 100%;
+  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 8px 0 10px;
+  overflow: hidden;
+  background: transparent;
+  color: var(--muted);
+  text-align: start;
+}
+
+.history-item:hover .history-open,
+.history-item.selected .history-open {
+  color: var(--text);
+}
+
+.history-open span {
   color: var(--faint);
 }
 
-.history > button b {
+.history-open b {
   min-width: 0;
   flex: 1;
   overflow: hidden;
@@ -352,15 +367,63 @@ button:disabled {
   white-space: nowrap;
 }
 
-.history > button i {
+.history-more {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border-radius: 9px;
+  background: transparent;
   color: var(--faint);
   font-size: 9px;
-  font-style: normal;
   opacity: 0;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
 }
 
-.history > button:hover i {
+.history-item:hover .history-more,
+.history-more[aria-expanded="true"],
+.history-more:focus-visible {
   opacity: 1;
+}
+
+.history-more:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.conversation-menu {
+  position: absolute;
+  z-index: 30;
+  top: 34px;
+  inset-inline-end: 4px;
+  width: 154px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.conversation-menu button {
+  width: 100%;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: start;
+}
+
+.conversation-menu button:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.conversation-menu button.danger {
+  color: var(--danger);
 }
 
 .empty-history {
@@ -512,8 +575,8 @@ button:disabled {
 .sidebar-collapsed .new-chat kbd,
 .sidebar-collapsed .history-search input,
 .sidebar-collapsed .section-label,
-.sidebar-collapsed .history > button b,
-.sidebar-collapsed .history > button i,
+.sidebar-collapsed .history-open b,
+.sidebar-collapsed .history-more,
 .sidebar-collapsed .utility-row b,
 .sidebar-collapsed .utility-row small,
 .sidebar-collapsed .account-row > span:nth-child(2),
@@ -526,7 +589,8 @@ button:disabled {
 .sidebar-collapsed .sidebar-top,
 .sidebar-collapsed .new-chat,
 .sidebar-collapsed .history-search,
-.sidebar-collapsed .history > button,
+.sidebar-collapsed .history-item,
+.sidebar-collapsed .history-open,
 .sidebar-collapsed .utility-row,
 .sidebar-collapsed .account-row {
   justify-content: center;
@@ -2045,8 +2109,8 @@ button:disabled {
   .sidebar-collapsed .new-chat kbd,
   .sidebar-collapsed .history-search input,
   .sidebar-collapsed .section-label,
-  .sidebar-collapsed .history > button b,
-  .sidebar-collapsed .history > button i,
+  .sidebar-collapsed .history-open b,
+  .sidebar-collapsed .history-more,
   .sidebar-collapsed .utility-row b,
   .sidebar-collapsed .utility-row small,
   .sidebar-collapsed .account-row > span:nth-child(2),

@@ -17,8 +17,10 @@ ChatGPT accounts or the OpenAI API.
 - Arabic and English interface with RTL/LTR support
 - Guest access plus approved member accounts
 - Administrator approval, blocking, deletion, and usage overview
-- Saved conversation history for signed-in users
+- Saved conversation history with rename, delete, and safe regeneration
+- True token-by-token SSE responses with stop support
 - Secure password rotation and revocable server-side sessions
+- Host-only `HttpOnly` session cookies behind a same-origin API gateway
 - Daily usage quotas and burst protection
 - Live weather lookup
 - Small text, Markdown, CSV, and JSON file context
@@ -49,7 +51,8 @@ without invoking the model, consuming the guest allowance, or creating records.
 ## Deployment layout
 
 - `app/`, `public/`, and `worker/`: web interface and PWA worker
-- `ai-worker/`: independent AI, authentication, conversations, and admin API
+- `worker/`: same-origin security gateway and installable web application
+- `ai-worker/`: independent streaming AI, authentication, conversations, and admin API
 - `tests/`: rendered application and live API contract checks
 - `wrangler.app.jsonc`: application Worker configuration
 - `ai-worker/wrangler.jsonc`: API Worker and D1/AI bindings

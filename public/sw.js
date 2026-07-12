@@ -1,4 +1,4 @@
-const CACHE_VERSION = "sera-shell-v1";
+const CACHE_VERSION = "sera-shell-v2";
 const OFFLINE_URL = "/offline.html";
 const PRECACHE_URLS = [
   OFFLINE_URL,
@@ -55,6 +55,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   const isPublicAsset =
+    url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/_next/static/") ||
     url.pathname.startsWith("/icons/") ||
     url.pathname === "/favicon.svg" ||

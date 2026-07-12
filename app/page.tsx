@@ -17,8 +17,7 @@ const PRODUCT = {
   model: "SERA One",
 } as const;
 
-const API_BASE = "https://our-ai-core.songokualshareef.workers.dev";
-const TOKEN_KEY = "sera_auth_token";
+const API_BASE = "/api";
 const PREFS_KEY = "sera_preferences";
 
 type Language = "ar" | "en";
@@ -62,6 +61,13 @@ class ApiError extends Error {
   }
 }
 
+class StreamUnavailableError extends Error {}
+
+type ChatStreamResult = {
+  conversationId?: string;
+  remaining?: number;
+};
+
 function id() {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
@@ -84,9 +90,10 @@ export default function Home() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConversation, setActiveConversation] = useState<string | null>(null);
   const [conversationSearch, setConversationSearch] = useState("");
+  const [conversationMenu, setConversationMenu] = useState<string | null>(null);
+  const [conversationAction, setConversationAction] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [remaining, setRemaining] = useState(5);
-  const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [sessionLoading, setSessionLoading] = useState(true);
   const [authView, setAuthView] = useState<AuthView>(null);
@@ -119,9 +126,9 @@ export default function Home() {
     async (path: string, init: RequestInit = {}) => {
       const response = await fetch(`${API_BASE}${path}`, {
         ...init,
+        credentials: "same-origin",
         headers: {
           "content-type": "application/json",
-          ...(token ? { authorization: `Bearer ${token}` } : {}),
           ...(init.headers || {}),
         },
       });
@@ -129,20 +136,19 @@ export default function Home() {
       if (!response.ok) throw new ApiError(response.status, data);
       return data;
     },
-    [token],
+    [],
   );
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
       try {
+        // Remove tokens created by pre-cookie versions of SERA.
+        localStorage.removeItem("sera_auth_token");
         const prefs = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
         const storedTheme = prefs.theme === "light" ? "light" : "dark";
         const storedLang = prefs.lang === "en" ? "en" : "ar";
         setTheme(storedTheme);
         setLang(storedLang);
-        const storedToken = localStorage.getItem(TOKEN_KEY);
-        setToken(storedToken);
-        setSessionLoading(Boolean(storedToken));
         const savedLimit = JSON.parse(localStorage.getItem("sera_guest_limit") || "null");
         if (savedLimit?.date === new Date().toISOString().slice(0, 10)) {
           setRemaining(Number(savedLimit.remaining ?? 5));
@@ -165,26 +171,32 @@ export default function Home() {
 
   useEffect(() => {
     if (!ready) return;
-    if (!token) {
-      return;
-    }
     let live = true;
-    Promise.all([request("/me"), request("/conversations")])
-      .then(([me, history]) => {
+    request("/me")
+      .then(async (me) => {
         if (!live) return;
         setUser(me.user as User);
-        setConversations((history.conversations as Conversation[]) || []);
+        try {
+          const history = await request("/conversations");
+          if (live) setConversations((history.conversations as Conversation[]) || []);
+        } catch {
+          if (live) setConversations([]);
+        }
       })
-      .catch(() => {
-        localStorage.removeItem(TOKEN_KEY);
-        setToken(null);
+      .catch((error) => {
+        if (!live) return;
+        // A 401 is the expected startup state for a guest.
+        if (!(error instanceof ApiError) || error.status !== 401) {
+          console.warn("Session restore failed");
+        }
         setUser(null);
+        setConversations([]);
       })
       .finally(() => live && setSessionLoading(false));
     return () => {
       live = false;
     };
-  }, [ready, request, token]);
+  }, [ready, request]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -298,14 +310,10 @@ export default function Home() {
     }
     setPasswordBusy(true);
     try {
-      const result = await request("/auth/change-password", {
+      await request("/auth/change-password", {
         method: "POST",
         body: JSON.stringify({ currentPassword, newPassword }),
       });
-      const nextToken = typeof result.token === "string" ? result.token : "";
-      if (!nextToken) throw new Error("Missing replacement session token");
-      localStorage.setItem(TOKEN_KEY, nextToken);
-      setToken(nextToken);
       form.reset();
       setPasswordNotice(tr("تم تحديث كلمة المرور بنجاح.", "Your password was updated successfully."));
     } catch (error) {
@@ -330,11 +338,13 @@ export default function Home() {
     setBusy(false);
     setMessages([]);
     setActiveConversation(null);
+    setConversationMenu(null);
     setSidebarOpen(false);
     window.setTimeout(() => textareaRef.current?.focus(), 80);
   }
 
   async function openConversation(conversation: Conversation) {
+    setConversationMenu(null);
     setSidebarOpen(false);
     if (conversation.id.startsWith("local-")) {
       if (conversation.id !== activeConversation) {
@@ -363,6 +373,56 @@ export default function Home() {
     }
   }
 
+  async function renameConversation(conversation: Conversation) {
+    const proposed = window.prompt(
+      tr("اكتب الاسم الجديد للمحادثة", "Rename conversation"),
+      conversation.title,
+    );
+    if (proposed === null) return;
+    const title = proposed.trim().replace(/\s+/g, " ").slice(0, 100);
+    if (!title) {
+      setToast(tr("اسم المحادثة لا يمكن يكون فارغًا", "Conversation name cannot be empty"));
+      return;
+    }
+
+    setConversationAction(conversation.id);
+    try {
+      if (!conversation.id.startsWith("local-")) {
+        await request(`/conversations/${conversation.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ title }),
+        });
+      }
+      setConversations((current) => current.map((item) =>
+        item.id === conversation.id ? { ...item, title } : item,
+      ));
+      setToast(tr("تم تغيير اسم المحادثة", "Conversation renamed"));
+    } catch {
+      setToast(tr("تعذّر تغيير اسم المحادثة", "Could not rename the conversation"));
+    } finally {
+      setConversationAction(null);
+      setConversationMenu(null);
+    }
+  }
+
+  async function deleteConversation(conversation: Conversation) {
+    if (!window.confirm(tr("حذف هذه المحادثة نهائيًا؟", "Permanently delete this conversation?"))) return;
+    setConversationAction(conversation.id);
+    try {
+      if (!conversation.id.startsWith("local-")) {
+        await request(`/conversations/${conversation.id}`, { method: "DELETE" });
+      }
+      setConversations((current) => current.filter((item) => item.id !== conversation.id));
+      if (activeConversation === conversation.id) newChat();
+      setToast(tr("تم حذف المحادثة", "Conversation deleted"));
+    } catch {
+      setToast(tr("تعذّر حذف المحادثة", "Could not delete the conversation"));
+    } finally {
+      setConversationAction(null);
+      setConversationMenu(null);
+    }
+  }
+
   async function revealAssistant(text: string, messageId: string, signal: AbortSignal) {
     const parts = text.split(/(\s+)/);
     let rendered = "";
@@ -384,6 +444,127 @@ export default function Home() {
     );
   }
 
+  async function streamAssistant(
+    body: { message: string; conversation_id: string | null; history: Array<{ role: Message["role"]; content: string }>; regenerate: boolean },
+    messageId: string,
+    signal: AbortSignal,
+  ): Promise<ChatStreamResult> {
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}/chat/stream`, {
+        method: "POST",
+        signal,
+        credentials: "same-origin",
+        headers: {
+          "content-type": "application/json",
+          accept: "text/event-stream",
+        },
+        body: JSON.stringify(body),
+      });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") throw error;
+      throw new StreamUnavailableError("The streaming endpoint could not be reached");
+    }
+
+    if ([404, 405, 406, 501].includes(response.status)) {
+      throw new StreamUnavailableError(`Streaming is unavailable (${response.status})`);
+    }
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      throw new ApiError(response.status, data);
+    }
+    if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+      throw new StreamUnavailableError("The response is not an event stream");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const result: ChatStreamResult = {};
+    let buffer = "";
+    let receivedDelta = false;
+    let receivedDone = false;
+
+    const mergeMeta = (value: Record<string, unknown>) => {
+      const conversationId = value.conversation_id ?? value.conversationId;
+      if (typeof conversationId === "string" && conversationId) result.conversationId = conversationId;
+      if (value.remaining !== undefined && Number.isFinite(Number(value.remaining))) result.remaining = Number(value.remaining);
+    };
+
+    const dispatch = (block: string) => {
+      const lines = block.replace(/\r\n/g, "\n").split("\n");
+      let eventName = "message";
+      const dataLines: string[] = [];
+      for (const line of lines) {
+        if (!line || line.startsWith(":")) continue;
+        const colon = line.indexOf(":");
+        const field = colon < 0 ? line : line.slice(0, colon);
+        const value = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "");
+        if (field === "event") eventName = value;
+        if (field === "data") dataLines.push(value);
+      }
+      if (!dataLines.length) return;
+      const raw = dataLines.join("\n");
+      if (raw === "[DONE]") {
+        receivedDone = true;
+        return;
+      }
+      let payload: unknown = raw;
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        // Plain-text deltas are valid SSE payloads too.
+      }
+      const record = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+      const kind = eventName === "message" && typeof record.type === "string" ? record.type : eventName;
+
+      if (kind === "meta") {
+        mergeMeta(record);
+        return;
+      }
+      if (kind === "done") {
+        mergeMeta(record);
+        receivedDone = true;
+        const finalText = record.reply ?? record.content;
+        if (!receivedDelta && typeof finalText === "string" && finalText) {
+          receivedDelta = true;
+          setMessages((current) => current.map((message) => message.id === messageId ? { ...message, content: finalText, state: "complete" } : message));
+        }
+        return;
+      }
+      if (kind === "error") {
+        mergeMeta(record);
+        throw new ApiError(Number(record.status || 500), record);
+      }
+
+      const delta = typeof payload === "string"
+        ? payload
+        : String(record.delta ?? record.text ?? record.content ?? "");
+      if (!delta) return;
+      receivedDelta = true;
+      setMessages((current) => current.map((message) => message.id === messageId
+        ? { ...message, content: `${message.content}${delta}`, state: "complete" }
+        : message));
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let separator = buffer.match(/\r?\n\r?\n/);
+      while (separator?.index !== undefined) {
+        const index = separator.index;
+        const block = buffer.slice(0, index);
+        buffer = buffer.slice(index + separator[0].length);
+        dispatch(block);
+        separator = buffer.match(/\r?\n\r?\n/);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) dispatch(buffer);
+    if (!receivedDelta && !receivedDone) throw new Error("The stream ended without a response");
+    return result;
+  }
+
   async function runPrompt(prompt: string, baseMessages?: Message[], repeat = false) {
     const clean = prompt.trim();
     if (!clean || busy) return;
@@ -401,60 +582,85 @@ export default function Home() {
     setBusy(true);
     const controller = new AbortController();
     abortRef.current = controller;
+    let pendingConversationId = activeConversation?.startsWith("local-")
+      ? activeConversation
+      : null;
 
     if (!activeConversation) {
       const localConversation = { id: `local-${id()}`, title: cleanTitle(clean), updated_at: new Date().toISOString() };
+      pendingConversationId = localConversation.id;
       setActiveConversation(localConversation.id);
       setConversations((current) => [localConversation, ...current]);
     }
 
+    const assistantId = id();
+    setMessages((current) => [...current, { id: assistantId, role: "assistant", content: "", state: "complete" }]);
+    const historyMessages = repeat && currentMessages.at(-1)?.role === "user"
+      ? currentMessages.slice(0, -1)
+      : currentMessages;
+    const chatBody = {
+      message: clean,
+      conversation_id: activeConversation && !activeConversation.startsWith("local-") ? activeConversation : null,
+      history: historyMessages.slice(-12).map(({ role, content }) => ({ role, content })),
+      regenerate: repeat,
+    };
+
     try {
-      const data = await request("/chat", {
-        method: "POST",
-        signal: controller.signal,
-        body: JSON.stringify({
-          message: clean,
-          conversation_id: activeConversation,
-          history: nextMessages.slice(-12).map(({ role, content }) => ({ role, content })),
-        }),
-      });
-      if (typeof data.remaining === "number") updateRemaining(data.remaining);
-      const assistantId = id();
-      setMessages((current) => [
-        ...current,
-        { id: assistantId, role: "assistant", content: "", state: "complete" },
-      ]);
-      await revealAssistant(String(data.reply || ""), assistantId, controller.signal);
-      if (data.conversation_id && String(data.conversation_id) !== activeConversation) {
-        const serverConversationId = String(data.conversation_id);
+      let result: ChatStreamResult;
+      try {
+        result = await streamAssistant(chatBody, assistantId, controller.signal);
+      } catch (error) {
+        if (!(error instanceof StreamUnavailableError)) throw error;
+        const data = await request("/chat", {
+          method: "POST",
+          signal: controller.signal,
+          body: JSON.stringify(chatBody),
+        });
+        if (typeof data.remaining === "number") updateRemaining(data.remaining);
+        await revealAssistant(String(data.reply || ""), assistantId, controller.signal);
+        result = {
+          conversationId: typeof data.conversation_id === "string" ? data.conversation_id : undefined,
+          remaining: typeof data.remaining === "number" ? data.remaining : undefined,
+        };
+      }
+      if (typeof result.remaining === "number") updateRemaining(result.remaining);
+      if (result.conversationId && result.conversationId !== activeConversation) {
+        const serverConversationId = result.conversationId;
         setActiveConversation(serverConversationId);
         setConversations((current) =>
           current.map((conversation) =>
-            conversation.id.startsWith("local-") && conversation.title === cleanTitle(clean)
+            pendingConversationId && conversation.id === pendingConversationId
               ? { ...conversation, id: serverConversationId }
               : conversation,
           ),
         );
       }
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return;
+      if (error instanceof DOMException && error.name === "AbortError") {
+        setMessages((current) => current.flatMap((message) => {
+          if (message.id !== assistantId) return [message];
+          return message.content ? [{ ...message, state: "complete" as const }] : [];
+        }));
+        return;
+      }
       if (error instanceof ApiError && error.status === 429) {
         updateRemaining(0);
         setToast(tr("وصلت للحد اليومي للتجربة", "You reached today’s guest limit"));
         setAuthView("login");
+        setMessages((current) => current.map((message) => message.id === assistantId ? {
+          ...message,
+          content: message.content || tr("وصلت للحد المتاح حاليًا. جرّب لاحقًا.", "You reached the current limit. Please try again later."),
+          state: "error",
+        } : message));
       } else {
-        setMessages((current) => [
-          ...current,
-          {
-            id: id(),
-            role: "assistant",
-            content: tr(
-              "واجهت مشكلة في الاتصال. جرّب مرة ثانية بعد لحظات.",
-              "I hit a connection issue. Please try again in a moment.",
-            ),
-            state: "error",
-          },
-        ]);
+        setMessages((current) => current.map((message) => message.id === assistantId ? {
+          ...message,
+          content: message.content || tr(
+            "واجهت مشكلة في الاتصال. جرّب مرة ثانية بعد لحظات.",
+            "I hit a connection issue. Please try again in a moment.",
+          ),
+          state: "error",
+        } : message));
       }
     } finally {
       setBusy(false);
@@ -541,12 +747,15 @@ export default function Home() {
         setAuthNotice(tr("وصل طلبك. سنخبرك بعد الموافقة على الحساب.", "Request received. You can sign in after approval."));
       } else {
         const data = await request("/auth/login", { method: "POST", body: JSON.stringify(body) });
-        const nextToken = String(data.token);
-        localStorage.setItem(TOKEN_KEY, nextToken);
-        setToken(nextToken);
         setUser(data.user as User);
         setAuthView(null);
         setToast(tr("أهلًا بعودتك", "Welcome back"));
+        try {
+          const history = await request("/conversations");
+          setConversations((history.conversations as Conversation[]) || []);
+        } catch {
+          setConversations([]);
+        }
       }
     } catch (error) {
       if (error instanceof ApiError && error.data.code === "ACCOUNT_PENDING") {
@@ -569,8 +778,6 @@ export default function Home() {
     } catch {
       // Local sign-out must still succeed if the network is unavailable.
     }
-    localStorage.removeItem(TOKEN_KEY);
-    setToken(null);
     setUser(null);
     setConversations([]);
     newChat();
@@ -604,9 +811,27 @@ export default function Home() {
             <div className="history-skeleton"><i /><i /><i /></div>
           ) : visibleConversations.length ? (
             visibleConversations.map((conversation) => (
-              <button key={conversation.id} className={activeConversation === conversation.id ? "selected" : ""} onClick={() => void openConversation(conversation)}>
-                <span>◌</span><b>{conversation.title}</b><i>•••</i>
-              </button>
+              <div key={conversation.id} className={`history-item ${activeConversation === conversation.id ? "selected" : ""}`}>
+                <button className="history-open" onClick={() => void openConversation(conversation)}>
+                  <span>◌</span><b>{conversation.title}</b>
+                </button>
+                <button
+                  className="history-more"
+                  disabled={conversationAction === conversation.id}
+                  aria-expanded={conversationMenu === conversation.id}
+                  aria-label={tr("خيارات المحادثة", "Conversation options")}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setConversationMenu((current) => current === conversation.id ? null : conversation.id);
+                  }}
+                >{conversationAction === conversation.id ? "…" : "•••"}</button>
+                {conversationMenu === conversation.id && (
+                  <div className="conversation-menu">
+                    <button onClick={() => void renameConversation(conversation)}><span>✎</span>{tr("إعادة التسمية", "Rename")}</button>
+                    <button className="danger" onClick={() => void deleteConversation(conversation)}><span>⌫</span>{tr("حذف", "Delete")}</button>
+                  </div>
+                )}
+              </div>
             ))
           ) : (
             <div className="empty-history"><span>✦</span><p>{user ? tr("ابدأ أول فكرة", "Start your first idea") : tr("سجّل الدخول لحفظ محادثاتك", "Sign in to save conversations")}</p></div>

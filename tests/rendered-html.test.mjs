@@ -68,12 +68,15 @@ test("adds security headers to rendered responses", async () => {
 });
 
 test("ships the product experience instead of starter artifacts", async () => {
-  const [page, layout, css, packageJson, manifest] = await Promise.all([
+  const [page, layout, css, packageJson, manifest, serviceWorker, publicHeaders, workerSource] = await Promise.all([
     readFile(new URL("app/page.tsx", root), "utf8"),
     readFile(new URL("app/layout.tsx", root), "utf8"),
     readFile(new URL("app/globals.css", root), "utf8"),
     readFile(new URL("package.json", root), "utf8"),
     readFile(new URL("public/manifest.webmanifest", root), "utf8"),
+    readFile(new URL("public/sw.js", root), "utf8"),
+    readFile(new URL("public/_headers", root), "utf8"),
+    readFile(new URL("worker/index.ts", root), "utf8"),
   ]);
 
   assert.match(page, /name:\s*"SERA"/);
@@ -81,9 +84,16 @@ test("ships the product experience instead of starter artifacts", async () => {
   assert.match(page, /request\("\/auth\/register"/);
   assert.match(page, /request\("\/chat"/);
   assert.match(page, /request\("\/conversations"/);
+  assert.match(page, /API_BASE\s*=\s*"\/api"/);
+  assert.match(page, /\/chat\/stream/);
+  assert.match(page, /credentials:\s*"same-origin"/);
+  assert.match(page, /renameConversation/);
+  assert.match(page, /deleteConversation/);
   assert.match(page, /new AbortController\(\)/);
   assert.match(page, /api\.open-meteo\.com/);
   assert.match(page, /accept="\.txt,\.md,\.csv,\.json"/);
+  assert.match(page, /removeItem\("sera_auth_token"\)/);
+  assert.doesNotMatch(page, /(?:getItem|setItem)\("sera_auth_token"\)|Bearer\s+\$\{token\}/);
 
   assert.match(layout, /manifest:\s*"\/manifest\.webmanifest"/);
   assert.match(layout, /title:\s*`\$\{SITE_NAME_AR\}/);
@@ -94,6 +104,14 @@ test("ships the product experience instead of starter artifacts", async () => {
   assert.match(css, /@media \(max-width:\s*860px\)/);
   assert.match(css, /@media \(max-width:\s*620px\)/);
   assert.match(css, /@media \(prefers-reduced-motion:\s*reduce\)/);
+  assert.match(css, /\.conversation-menu/);
+
+  assert.match(workerSource, /__Host-sera_session/);
+  assert.match(workerSource, /HttpOnly; Secure; SameSite=Lax/);
+  assert.match(workerSource, /pathname\.startsWith\("\/api\/"\)/);
+  assert.match(serviceWorker, /pathname\.startsWith\("\/assets\/"\)/);
+  assert.match(publicHeaders, /\/assets\/\*/);
+  assert.match(publicHeaders, /max-age=31536000, immutable/);
 
   const appManifest = JSON.parse(manifest);
   assert.equal(appManifest.name, "سيرا — مساحة الذكاء الخاصة بك");
