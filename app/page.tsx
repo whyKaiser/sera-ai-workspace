@@ -31,6 +31,11 @@ export default function Home() {
         body: JSON.stringify({ message: text }),
       });
       const data = await response.json();
+      if (response.status === 429) {
+        setMessages(v => [...v, { role: "assistant", text: lang === "ar" ? "انتهى حد الزائر اليومي. ارجع غدًا أو سجّل الدخول عند تفعيل الحسابات." : "Today's guest limit is used up. Come back tomorrow or sign in once accounts are enabled." }]);
+        setBusy(false);
+        return;
+      }
       if (!response.ok || !data.reply) throw new Error(data.error || "AI unavailable");
       setMessages(v => [...v, { role: "assistant", text: data.reply }]);
     } catch {

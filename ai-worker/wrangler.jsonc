@@ -4,5 +4,12 @@
   "main": "src/index.js",
   "compatibility_date": "2026-07-12",
   "workers_dev": true,
-  "ai": { "binding": "AI" }
+  "ai": { "binding": "AI" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "our-ai-db",
+      "database_id": "768c03a9-0564-4f53-9e34-410a73acc50f"
+    }
+  ]
 }
