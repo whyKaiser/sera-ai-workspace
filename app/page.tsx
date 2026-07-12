@@ -298,7 +298,14 @@ export default function Home() {
     }
     setPasswordBusy(true);
     try {
-      await request("/auth/change-password", { method: "POST", body: JSON.stringify({ currentPassword, newPassword }) });
+      const result = await request("/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const nextToken = typeof result.token === "string" ? result.token : "";
+      if (!nextToken) throw new Error("Missing replacement session token");
+      localStorage.setItem(TOKEN_KEY, nextToken);
+      setToken(nextToken);
       form.reset();
       setPasswordNotice(tr("تم تحديث كلمة المرور بنجاح.", "Your password was updated successfully."));
     } catch (error) {
@@ -542,9 +549,9 @@ export default function Home() {
         setToast(tr("أهلًا بعودتك", "Welcome back"));
       }
     } catch (error) {
-      if (error instanceof ApiError && error.message === "pending") {
+      if (error instanceof ApiError && error.data.code === "ACCOUNT_PENDING") {
         setAuthError(tr("حسابك بانتظار الموافقة", "Your account is awaiting approval"));
-      } else if (error instanceof ApiError && error.message === "blocked") {
+      } else if (error instanceof ApiError && error.data.code === "ACCOUNT_BLOCKED") {
         setAuthError(tr("هذا الحساب موقوف", "This account is blocked"));
       } else if (error instanceof ApiError && error.status === 409) {
         setAuthError(tr("البريد مسجّل مسبقًا", "This email is already registered"));
@@ -556,7 +563,12 @@ export default function Home() {
     }
   }
 
-  function logout() {
+  async function logout() {
+    try {
+      await request("/auth/logout", { method: "POST" });
+    } catch {
+      // Local sign-out must still succeed if the network is unavailable.
+    }
     localStorage.removeItem(TOKEN_KEY);
     setToken(null);
     setUser(null);

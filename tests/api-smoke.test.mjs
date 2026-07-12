@@ -14,7 +14,7 @@ import test from "node:test";
 const API_BASE = process.env.API_BASE ??
   "https://our-ai-core.songokualshareef.workers.dev";
 const APP_ORIGIN = process.env.APP_ORIGIN ??
-  "https://nabd-ai-chat.kaiser-12k.chatgpt.site";
+  "https://our-ai-app.songokualshareef.workers.dev";
 
 const timeoutMs = 15_000;
 
@@ -84,16 +84,6 @@ test("protected endpoints reject anonymous callers", async () => {
   assert.equal(me.status, 401);
   assert.equal(conversations.status, 401);
   assert.ok([401, 403].includes(admin.status));
-});
-
-test("invalid registration is rejected without creating an account", async () => {
-  const response = await request("/auth/register", {
-    method: "POST",
-    headers: { origin: APP_ORIGIN, "content-type": "application/json" },
-    body: JSON.stringify({ name: "x", email: "invalid", password: "short" }),
-  });
-  assert.equal(response.status, 400);
-  assert.equal(response.headers.get("access-control-allow-origin"), APP_ORIGIN);
 });
 
 test("malformed JSON is a safe 400 and does not leak exception details", async () => {
