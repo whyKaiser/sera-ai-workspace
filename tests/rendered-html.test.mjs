@@ -110,6 +110,7 @@ test("ships the product experience instead of starter artifacts", async () => {
   assert.match(workerSource, /HttpOnly; Secure; SameSite=Lax/);
   assert.match(workerSource, /pathname\.startsWith\("\/api\/"\)/);
   assert.match(serviceWorker, /pathname\.startsWith\("\/assets\/"\)/);
+  assert.match(serviceWorker, /OFFLINE_URL\s*=\s*"\/offline"/);
   assert.match(publicHeaders, /\/assets\/\*/);
   assert.match(publicHeaders, /max-age=31536000, immutable/);
 

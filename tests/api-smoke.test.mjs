@@ -108,6 +108,18 @@ test("empty chat prompt is rejected without consuming the daily allowance", asyn
   assert.match(String(body.error), /required|invalid/i);
 });
 
+test("the live streaming route validates before invoking the model", async () => {
+  const response = await request("/chat/stream", {
+    method: "POST",
+    headers: { origin: APP_ORIGIN, "content-type": "application/json", accept: "text/event-stream" },
+    body: JSON.stringify({ message: "   " }),
+  });
+  assert.equal(response.status, 400);
+  assert.match(response.headers.get("content-type") ?? "", /application\/json/i);
+  const body = await json(response);
+  assert.match(String(body.error), /required|invalid/i);
+});
+
 test("unknown route returns JSON 404", async () => {
   const response = await request("/__qa_missing_route__", {
     headers: { origin: APP_ORIGIN },

@@ -1,5 +1,5 @@
-const CACHE_VERSION = "sera-shell-v2";
-const OFFLINE_URL = "/offline.html";
+const CACHE_VERSION = "sera-shell-v3";
+const OFFLINE_URL = "/offline";
 const PRECACHE_URLS = [
   OFFLINE_URL,
   "/manifest.webmanifest",

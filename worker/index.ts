@@ -19,6 +19,7 @@ const hopByHopHeaders = new Set([
 
 interface Env {
   ASSETS: Fetcher;
+  CORE: Fetcher;
   DB: D1Database;
   IMAGES: {
     input(stream: ReadableStream): {
@@ -144,7 +145,7 @@ function clearSessionCookie(): string {
   return `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 }
 
-async function proxyApiRequest(request: Request): Promise<Response> {
+async function proxyApiRequest(request: Request, env: Env): Promise<Response> {
   const requestUrl = new URL(request.url);
   const browserOrigin = request.headers.get("origin");
   const fetchSite = request.headers.get("sec-fetch-site")?.toLowerCase();
@@ -179,7 +180,7 @@ async function proxyApiRequest(request: Request): Promise<Response> {
 
   let upstreamResponse: Response;
   try {
-    upstreamResponse = await fetch(upstreamRequest);
+    upstreamResponse = await env.CORE.fetch(upstreamRequest);
   } catch {
     const headers = new Headers({
       "Content-Type": "application/json; charset=utf-8",
@@ -249,7 +250,7 @@ const worker = {
     const url = new URL(request.url);
 
     if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
-      const response = await proxyApiRequest(request);
+      const response = await proxyApiRequest(request, env);
       return withSecurityHeaders(response, request);
     }
 

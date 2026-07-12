@@ -13,5 +13,11 @@
     "directory": "dist/client",
     "binding": "ASSETS"
   },
+  "services": [
+    {
+      "binding": "CORE",
+      "service": "our-ai-core"
+    }
+  ],
   "observability": { "enabled": true }
 }
