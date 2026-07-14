@@ -6,6 +6,29 @@ const MAX_MESSAGE_CHARS = 6000;
 const SESSION_DAYS = 30;
 const RATE_RETENTION_MS = 2 * 24 * 60 * 60 * 1000;
 const RATE_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const BASE_SYSTEM_PROMPT = [
+  "You are SERA, a polished, helpful bilingual Arabic and English assistant.",
+  "Reply naturally in the user's language. Be accurate, practical, and honest about uncertainty.",
+  "Never invent current facts, tool use, web access, citations, or sources.",
+  "Use GitHub-flavored Markdown when structure helps. Label fenced code blocks with the correct language.",
+].join(" ");
+const CHAT_MODE_CONFIG = {
+  fast: {
+    instruction: "Prioritize a direct, concise answer. Expand only when useful or requested.",
+    maxTokens: 650,
+    temperature: 0.5,
+  },
+  think: {
+    instruction: "Analyze complex requests carefully, check assumptions, and give a clear conclusion with verifiable steps. Do not reveal hidden chain-of-thought; provide only a concise reasoning summary when helpful.",
+    maxTokens: 900,
+    temperature: 0.35,
+  },
+  code: {
+    instruction: "Act as a senior software engineering assistant. Produce runnable code, state important assumptions, debug precisely, and explain commands and changes. Use fenced code blocks with language labels.",
+    maxTokens: 900,
+    temperature: 0.3,
+  },
+};
 
 const ALLOWED_ORIGINS = new Set([
   "https://our-ai-app.songokualshareef.workers.dev",
@@ -13,6 +36,11 @@ const ALLOWED_ORIGINS = new Set([
 
 let schemaPromise;
 let lastRateCleanup = 0;
+
+function resolveChatMode(value) {
+  const id = typeof value === "string" && Object.hasOwn(CHAT_MODE_CONFIG, value) ? value : "fast";
+  return { id, ...CHAT_MODE_CONFIG[id] };
+}
 
 function securityHeaders(origin = "") {
   const headers = {
@@ -631,8 +659,9 @@ async function persistChatTurn(env, user, conversation, conversationId, message,
 }
 
 async function handleChatStream(request, env, headers, requestId, ipHash) {
-  const body = await readJson(request, 24_000);
+  const body = await readJson(request, 64_000);
   const message = validateMessage(body.message);
+  const mode = resolveChatMode(body.mode);
   const suppliedToken = Boolean(request.headers.get("authorization"));
   const user = await sessionUser(request, env.DB);
   if (suppliedToken && !user) throw new HttpError(401, "UNAUTHORIZED", "Your session is invalid or has expired");
@@ -675,11 +704,11 @@ async function handleChatStream(request, env, headers, requestId, ipHash) {
       history = suppliedGuestHistory(body, message);
     }
 
-    const systemPrompt = "You are a polished, helpful bilingual Arabic and English assistant. Reply naturally in the user's language. Be accurate, concise, honest about uncertainty, and never invent current facts or sources.";
+    const systemPrompt = `${BASE_SYSTEM_PROMPT} ${mode.instruction}`;
     const modelStream = await env.AI.run(MODEL, {
       messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: message }],
-      max_tokens: 650,
-      temperature: 0.5,
+      max_tokens: mode.maxTokens,
+      temperature: mode.temperature,
       stream: true,
     });
     const upstream = typeof modelStream?.body?.getReader === "function" ? modelStream.body : modelStream;
@@ -700,7 +729,7 @@ async function handleChatStream(request, env, headers, requestId, ipHash) {
         let doneSent = false;
 
         try {
-          controller.enqueue(encodeSseEvent(encoder, "meta", { conversationId, remaining: quota.remaining, limit }));
+          controller.enqueue(encodeSseEvent(encoder, "meta", { conversationId, remaining: quota.remaining, limit, mode: mode.id }));
           upstreamReader = upstream.getReader();
 
           while (!upstreamDone && !cancelled) {
@@ -800,8 +829,9 @@ async function handleChat(request, env, url, headers, requestId, ipHash) {
   }
   if (url.pathname !== "/chat") return null;
   if (request.method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "Method not allowed");
-  const body = await readJson(request, 24_000);
+  const body = await readJson(request, 64_000);
   const message = validateMessage(body.message);
+  const mode = resolveChatMode(body.mode);
   const suppliedToken = Boolean(request.headers.get("authorization"));
   const user = await sessionUser(request, env.DB);
   if (suppliedToken && !user) throw new HttpError(401, "UNAUTHORIZED", "Your session is invalid or has expired");
@@ -843,11 +873,11 @@ async function handleChat(request, env, url, headers, requestId, ipHash) {
       history = suppliedGuestHistory(body, message);
     }
 
-    const systemPrompt = "You are a polished, helpful bilingual Arabic and English assistant. Reply naturally in the user's language. Be accurate, concise, honest about uncertainty, and never invent current facts or sources.";
+    const systemPrompt = `${BASE_SYSTEM_PROMPT} ${mode.instruction}`;
     const result = await env.AI.run(MODEL, {
       messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: message }],
-      max_tokens: 650,
-      temperature: 0.5,
+      max_tokens: mode.maxTokens,
+      temperature: mode.temperature,
     });
     const reply = String(result?.response || "").trim();
     if (!reply) throw new Error("Empty model response");
@@ -868,6 +898,7 @@ async function handleChat(request, env, url, headers, requestId, ipHash) {
       messages: user ? { userId: userMessageId, assistantId: assistantMessageId } : null,
       remaining: quota.remaining,
       limit,
+      mode: mode.id,
     }, 200, {
       ...headers,
       ...(conversationId ? { "x-conversation-id": conversationId } : {}),

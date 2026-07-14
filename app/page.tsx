@@ -9,6 +9,36 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpRight,
+  BrainCircuit,
+  ChevronDown,
+  Code2,
+  Copy,
+  FileText,
+  LogOut,
+  Menu,
+  MessageSquare,
+  Moon,
+  MoreHorizontal,
+  PanelLeftClose,
+  Paperclip,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Shield,
+  Sparkles,
+  Square,
+  Sun,
+  Trash2,
+  Volume2,
+  X,
+  Zap,
+} from "lucide-react";
+import { AssistantMarkdown } from "./assistant-markdown";
 
 const PRODUCT = {
   name: "SERA",
@@ -22,6 +52,7 @@ const PREFS_KEY = "sera_preferences";
 
 type Language = "ar" | "en";
 type Theme = "dark" | "light";
+type ChatMode = "fast" | "think" | "code";
 type Message = {
   id: string;
   role: "user" | "assistant";
@@ -50,6 +81,18 @@ type Conversation = {
 };
 type AuthView = "login" | "register" | null;
 
+const CHAT_MODES: Array<{
+  id: ChatMode;
+  ar: string;
+  en: string;
+  descriptionAr: string;
+  descriptionEn: string;
+}> = [
+  { id: "fast", ar: "سيرا سريع", en: "SERA Fast", descriptionAr: "إجابات يومية مباشرة", descriptionEn: "Direct everyday answers" },
+  { id: "think", ar: "تفكير عميق", en: "Deep thinking", descriptionAr: "تحليل وخطط أدق", descriptionEn: "Careful analysis and plans" },
+  { id: "code", ar: "برمجة", en: "Code", descriptionAr: "بناء ومراجعة وتصحيح", descriptionEn: "Build, review, and debug" },
+];
+
 class ApiError extends Error {
   status: number;
   data: Record<string, unknown>;
@@ -74,6 +117,12 @@ function id() {
     : `${Date.now()}-${Math.random()}`;
 }
 
+function ModeIcon({ mode, size = 15 }: { mode: ChatMode; size?: number }) {
+  if (mode === "think") return <BrainCircuit size={size} aria-hidden="true" />;
+  if (mode === "code") return <Code2 size={size} aria-hidden="true" />;
+  return <Zap size={size} aria-hidden="true" />;
+}
+
 function cleanTitle(value: string) {
   const oneLine = value.replace(/\s+/g, " ").trim();
   return oneLine.length > 38 ? `${oneLine.slice(0, 38)}…` : oneLine;
@@ -82,6 +131,8 @@ function cleanTitle(value: string) {
 export default function Home() {
   const [lang, setLang] = useState<Language>("ar");
   const [theme, setTheme] = useState<Theme>("dark");
+  const [chatMode, setChatMode] = useState<ChatMode>("fast");
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [ready, setReady] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -102,6 +153,7 @@ export default function Home() {
   const [authNotice, setAuthNotice] = useState("");
   const [toast, setToast] = useState("");
   const [loadingConversation, setLoadingConversation] = useState(false);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [adminStats, setAdminStats] = useState<AdminStats | null>(null);
   const [adminUsers, setAdminUsers] = useState<AdminUser[]>([]);
@@ -115,12 +167,17 @@ export default function Home() {
   const [passwordError, setPasswordError] = useState("");
   const [passwordNotice, setPasswordNotice] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const conversationRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const generationRef = useRef(0);
+  const conversationRequestRef = useRef(0);
+  const autoScrollRef = useRef(true);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const ar = lang === "ar";
   const tr = useCallback((arabic: string, english: string) => (ar ? arabic : english), [ar]);
+  const selectedMode = CHAT_MODES.find((item) => item.id === chatMode) || CHAT_MODES[0];
 
   const request = useCallback(
     async (path: string, init: RequestInit = {}) => {
@@ -147,8 +204,10 @@ export default function Home() {
         const prefs = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
         const storedTheme = prefs.theme === "light" ? "light" : "dark";
         const storedLang = prefs.lang === "en" ? "en" : "ar";
+        const storedMode: ChatMode = prefs.mode === "think" || prefs.mode === "code" ? prefs.mode : "fast";
         setTheme(storedTheme);
         setLang(storedLang);
+        setChatMode(storedMode);
         const savedLimit = JSON.parse(localStorage.getItem("sera_guest_limit") || "null");
         if (savedLimit?.date === new Date().toISOString().slice(0, 10)) {
           setRemaining(Number(savedLimit.remaining ?? 5));
@@ -166,8 +225,8 @@ export default function Home() {
     document.documentElement.dataset.theme = theme;
     document.documentElement.lang = lang;
     document.documentElement.dir = ar ? "rtl" : "ltr";
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ theme, lang }));
-  }, [ar, lang, ready, theme]);
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ theme, lang, mode: chatMode }));
+  }, [ar, chatMode, lang, ready, theme]);
 
   useEffect(() => {
     if (!ready) return;
@@ -199,7 +258,8 @@ export default function Home() {
   }, [ready, request]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    if (!autoScrollRef.current) return;
+    endRef.current?.scrollIntoView({ behavior: busy ? "auto" : "smooth", block: "end" });
   }, [busy, messages]);
 
   useEffect(() => {
@@ -333,18 +393,61 @@ export default function Home() {
     );
   }
 
-  function newChat() {
+  function cancelGeneration() {
+    generationRef.current += 1;
     abortRef.current?.abort();
+    abortRef.current = null;
     setBusy(false);
+  }
+
+  function handleConversationScroll() {
+    const container = conversationRef.current;
+    if (!container) return;
+    const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
+    autoScrollRef.current = nearBottom;
+    setShowJumpToLatest(!nearBottom && messages.length > 0);
+  }
+
+  function jumpToLatest() {
+    autoScrollRef.current = true;
+    setShowJumpToLatest(false);
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }
+
+  function newChat() {
+    cancelGeneration();
+    conversationRequestRef.current += 1;
     setMessages([]);
     setActiveConversation(null);
     setConversationMenu(null);
+    setModeMenuOpen(false);
+    setLoadingConversation(false);
+    autoScrollRef.current = true;
+    setShowJumpToLatest(false);
     setSidebarOpen(false);
     window.setTimeout(() => textareaRef.current?.focus(), 80);
   }
 
+  useEffect(() => {
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        newChat();
+      }
+      if (event.key === "Escape") {
+        setModeMenuOpen(false);
+        setConversationMenu(null);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
   async function openConversation(conversation: Conversation) {
+    cancelGeneration();
+    const requestId = ++conversationRequestRef.current;
     setConversationMenu(null);
+    setModeMenuOpen(false);
     setSidebarOpen(false);
     if (conversation.id.startsWith("local-")) {
       if (conversation.id !== activeConversation) {
@@ -352,10 +455,13 @@ export default function Home() {
       }
       return;
     }
+    autoScrollRef.current = true;
+    setShowJumpToLatest(false);
     setActiveConversation(conversation.id);
     setLoadingConversation(true);
     try {
       const data = await request(`/conversations/${conversation.id}`);
+      if (requestId !== conversationRequestRef.current) return;
       const items = ((data.messages as Array<{ id?: string; role: string; content: string }>) || []).map(
         (message) => ({
           id: message.id || id(),
@@ -366,10 +472,11 @@ export default function Home() {
       );
       setMessages(items);
     } catch {
+      if (requestId !== conversationRequestRef.current) return;
       setMessages([]);
       setToast(tr("تعذّر تحميل هذه المحادثة الآن", "Could not load this conversation"));
     } finally {
-      setLoadingConversation(false);
+      if (requestId === conversationRequestRef.current) setLoadingConversation(false);
     }
   }
 
@@ -423,21 +530,21 @@ export default function Home() {
     }
   }
 
-  async function revealAssistant(text: string, messageId: string, signal: AbortSignal) {
+  async function revealAssistant(text: string, messageId: string, signal: AbortSignal, runId: number) {
     const parts = text.split(/(\s+)/);
     let rendered = "";
     for (let index = 0; index < parts.length; index += 4) {
-      if (signal.aborted) break;
+      if (signal.aborted || generationRef.current !== runId) break;
       rendered += parts.slice(index, index + 4).join("");
       const snapshot = rendered;
-      setMessages((current) =>
+      if (generationRef.current === runId) setMessages((current) =>
         current.map((message) =>
           message.id === messageId ? { ...message, content: snapshot } : message,
         ),
       );
       await new Promise((resolve) => window.setTimeout(resolve, 16));
     }
-    setMessages((current) =>
+    if (generationRef.current === runId) setMessages((current) =>
       current.map((message) =>
         message.id === messageId ? { ...message, content: signal.aborted ? rendered : text } : message,
       ),
@@ -445,9 +552,10 @@ export default function Home() {
   }
 
   async function streamAssistant(
-    body: { message: string; conversation_id: string | null; history: Array<{ role: Message["role"]; content: string }>; regenerate: boolean },
+    body: { message: string; conversation_id: string | null; history: Array<{ role: Message["role"]; content: string }>; regenerate: boolean; mode: ChatMode },
     messageId: string,
     signal: AbortSignal,
+    runId: number,
   ): Promise<ChatStreamResult> {
     let response: Response;
     try {
@@ -483,6 +591,26 @@ export default function Home() {
     let buffer = "";
     let receivedDelta = false;
     let receivedDone = false;
+    let queuedDelta = "";
+    let animationFrame: number | null = null;
+
+    const flushDelta = () => {
+      animationFrame = null;
+      if (!queuedDelta || generationRef.current !== runId) {
+        queuedDelta = "";
+        return;
+      }
+      const chunk = queuedDelta;
+      queuedDelta = "";
+      setMessages((current) => current.map((message) => message.id === messageId
+        ? { ...message, content: `${message.content}${chunk}`, state: "complete" }
+        : message));
+    };
+
+    const queueDelta = (delta: string) => {
+      queuedDelta += delta;
+      if (animationFrame === null) animationFrame = window.requestAnimationFrame(flushDelta);
+    };
 
     const mergeMeta = (value: Record<string, unknown>) => {
       const conversationId = value.conversation_id ?? value.conversationId;
@@ -524,8 +652,10 @@ export default function Home() {
       if (kind === "done") {
         mergeMeta(record);
         receivedDone = true;
+        if (animationFrame !== null) window.cancelAnimationFrame(animationFrame);
+        flushDelta();
         const finalText = record.reply ?? record.content;
-        if (!receivedDelta && typeof finalText === "string" && finalText) {
+        if (!receivedDelta && typeof finalText === "string" && finalText && generationRef.current === runId) {
           receivedDelta = true;
           setMessages((current) => current.map((message) => message.id === messageId ? { ...message, content: finalText, state: "complete" } : message));
         }
@@ -541,9 +671,7 @@ export default function Home() {
         : String(record.delta ?? record.text ?? record.content ?? "");
       if (!delta) return;
       receivedDelta = true;
-      setMessages((current) => current.map((message) => message.id === messageId
-        ? { ...message, content: `${message.content}${delta}`, state: "complete" }
-        : message));
+      queueDelta(delta);
     };
 
     while (true) {
@@ -561,6 +689,8 @@ export default function Home() {
     }
     buffer += decoder.decode();
     if (buffer.trim()) dispatch(buffer);
+    if (animationFrame !== null) window.cancelAnimationFrame(animationFrame);
+    flushDelta();
     if (!receivedDelta && !receivedDone) throw new Error("The stream ended without a response");
     return result;
   }
@@ -574,11 +704,19 @@ export default function Home() {
       return;
     }
 
+    const runId = ++generationRef.current;
+    autoScrollRef.current = true;
+    setShowJumpToLatest(false);
+
     const currentMessages = baseMessages ?? messages;
     const userMessage: Message = { id: id(), role: "user", content: clean, state: "complete" };
     const nextMessages = repeat ? currentMessages : [...currentMessages, userMessage];
     setMessages(nextMessages);
     setInput("");
+    setModeMenuOpen(false);
+    window.requestAnimationFrame(() => {
+      if (textareaRef.current) textareaRef.current.style.height = "auto";
+    });
     setBusy(true);
     const controller = new AbortController();
     abortRef.current = controller;
@@ -603,12 +741,13 @@ export default function Home() {
       conversation_id: activeConversation && !activeConversation.startsWith("local-") ? activeConversation : null,
       history: historyMessages.slice(-12).map(({ role, content }) => ({ role, content })),
       regenerate: repeat,
+      mode: chatMode,
     };
 
     try {
       let result: ChatStreamResult;
       try {
-        result = await streamAssistant(chatBody, assistantId, controller.signal);
+        result = await streamAssistant(chatBody, assistantId, controller.signal, runId);
       } catch (error) {
         if (!(error instanceof StreamUnavailableError)) throw error;
         const data = await request("/chat", {
@@ -616,13 +755,15 @@ export default function Home() {
           signal: controller.signal,
           body: JSON.stringify(chatBody),
         });
+        if (generationRef.current !== runId) return;
         if (typeof data.remaining === "number") updateRemaining(data.remaining);
-        await revealAssistant(String(data.reply || ""), assistantId, controller.signal);
+        await revealAssistant(String(data.reply || ""), assistantId, controller.signal, runId);
         result = {
           conversationId: typeof data.conversation_id === "string" ? data.conversation_id : undefined,
           remaining: typeof data.remaining === "number" ? data.remaining : undefined,
         };
       }
+      if (generationRef.current !== runId) return;
       if (typeof result.remaining === "number") updateRemaining(result.remaining);
       if (result.conversationId && result.conversationId !== activeConversation) {
         const serverConversationId = result.conversationId;
@@ -636,6 +777,7 @@ export default function Home() {
         );
       }
     } catch (error) {
+      if (generationRef.current !== runId) return;
       if (error instanceof DOMException && error.name === "AbortError") {
         setMessages((current) => current.flatMap((message) => {
           if (message.id !== assistantId) return [message];
@@ -663,8 +805,10 @@ export default function Home() {
         } : message));
       }
     } finally {
-      setBusy(false);
-      abortRef.current = null;
+      if (generationRef.current === runId) {
+        setBusy(false);
+        if (abortRef.current === controller) abortRef.current = null;
+      }
     }
   }
 
@@ -690,8 +834,24 @@ export default function Home() {
     await runPrompt(prompt, base, true);
   }
 
+  function speakMessage(content: string) {
+    if (!("speechSynthesis" in window)) {
+      setToast(tr("القراءة الصوتية غير متاحة في هذا المتصفح", "Read aloud is unavailable in this browser"));
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(
+      content.replace(/```[\s\S]*?```/g, " ").replace(/[`*_>#|~-]/g, " ").replace(/\s+/g, " ").trim(),
+    );
+    utterance.lang = ar ? "ar-SA" : "en-US";
+    utterance.rate = 1;
+    window.speechSynthesis.speak(utterance);
+    setToast(tr("بدأت القراءة", "Reading aloud"));
+  }
+
   async function weather() {
     if (busy) return;
+    const runId = ++generationRef.current;
     const question = tr("كيف أجواء الرياض الآن؟", "What is Riyadh weather like now?");
     setMessages((current) => [...current, { id: id(), role: "user", content: question }]);
     setBusy(true);
@@ -708,14 +868,16 @@ export default function Home() {
         `الرياض الآن ${Math.round(current.temperature_2m)}°، والمحسوسة ${Math.round(current.apparent_temperature)}°، وسرعة الرياح ${Math.round(current.wind_speed_10m)} كم/س.`,
         `Riyadh is ${Math.round(current.temperature_2m)}°C now, feels like ${Math.round(current.apparent_temperature)}°C, with ${Math.round(current.wind_speed_10m)} km/h winds.`,
       );
+      if (runId !== generationRef.current) return;
       setMessages((items) => [...items, { id: id(), role: "assistant", content: answer }]);
     } catch {
+      if (runId !== generationRef.current) return;
       setMessages((items) => [
         ...items,
         { id: id(), role: "assistant", content: tr("تعذّر جلب الطقس الآن.", "Weather is unavailable right now."), state: "error" },
       ]);
     } finally {
-      setBusy(false);
+      if (runId === generationRef.current) setBusy(false);
     }
   }
 
@@ -726,7 +888,11 @@ export default function Home() {
       return;
     }
     const text = await file.text();
-    setInput((current) => `${current}${current ? "\n\n" : ""}${tr("حلّل الملف", "Analyze file")} «${file.name}»:\n${text.slice(0, 1400)}`);
+    setInput((current) => {
+      const next = `${current}${current ? "\n\n" : ""}${tr("حلّل الملف", "Analyze file")} «${file.name}»:\n${text.slice(0, 1400)}`;
+      if (next.length > 6000) setToast(tr("تم اقتطاع النص ليتناسب مع الحد", "Text was trimmed to fit the limit"));
+      return next.slice(0, 6000);
+    });
     textareaRef.current?.focus();
   }
 
@@ -794,14 +960,14 @@ export default function Home() {
             <span className="brand-mark"><i />{PRODUCT.mark}</span>
             <span className="brand-name"><b>{ar ? PRODUCT.nameAr : PRODUCT.name}</b><small>AI workspace</small></span>
           </div>
-          <button className="icon-button sidebar-toggle" onClick={() => setSidebarCollapsed((value) => !value)} aria-label={tr("طي القائمة", "Collapse sidebar")}>‹</button>
-          <button className="icon-button mobile-close" onClick={() => setSidebarOpen(false)} aria-label={tr("إغلاق", "Close")}>×</button>
+          <button className="icon-button sidebar-toggle" onClick={() => setSidebarCollapsed((value) => !value)} aria-label={tr("طي القائمة", "Collapse sidebar")}><PanelLeftClose size={17} aria-hidden="true" /></button>
+          <button className="icon-button mobile-close" onClick={() => setSidebarOpen(false)} aria-label={tr("إغلاق", "Close")}><X size={18} aria-hidden="true" /></button>
         </div>
 
-        <button className="new-chat" onClick={newChat}><span>＋</span><b>{tr("محادثة جديدة", "New chat")}</b><kbd>Ctrl K</kbd></button>
+        <button className="new-chat" onClick={newChat}><span><Plus size={17} aria-hidden="true" /></span><b>{tr("محادثة جديدة", "New chat")}</b><kbd>Ctrl K</kbd></button>
 
         <div className="history-search">
-          <span>⌕</span>
+          <span><Search size={15} aria-hidden="true" /></span>
           <input value={conversationSearch} onChange={(event) => setConversationSearch(event.target.value)} placeholder={tr("ابحث في محادثاتك", "Search conversations")} aria-label={tr("بحث", "Search")} />
         </div>
 
@@ -813,7 +979,7 @@ export default function Home() {
             visibleConversations.map((conversation) => (
               <div key={conversation.id} className={`history-item ${activeConversation === conversation.id ? "selected" : ""}`}>
                 <button className="history-open" onClick={() => void openConversation(conversation)}>
-                  <span>◌</span><b>{conversation.title}</b>
+                  <span><MessageSquare size={14} aria-hidden="true" /></span><b>{conversation.title}</b>
                 </button>
                 <button
                   className="history-more"
@@ -824,11 +990,11 @@ export default function Home() {
                     event.stopPropagation();
                     setConversationMenu((current) => current === conversation.id ? null : conversation.id);
                   }}
-                >{conversationAction === conversation.id ? "…" : "•••"}</button>
+                >{conversationAction === conversation.id ? "…" : <MoreHorizontal size={16} aria-hidden="true" />}</button>
                 {conversationMenu === conversation.id && (
                   <div className="conversation-menu">
-                    <button onClick={() => void renameConversation(conversation)}><span>✎</span>{tr("إعادة التسمية", "Rename")}</button>
-                    <button className="danger" onClick={() => void deleteConversation(conversation)}><span>⌫</span>{tr("حذف", "Delete")}</button>
+                    <button onClick={() => void renameConversation(conversation)}><span><Pencil size={14} aria-hidden="true" /></span>{tr("إعادة التسمية", "Rename")}</button>
+                    <button className="danger" onClick={() => void deleteConversation(conversation)}><span><Trash2 size={14} aria-hidden="true" /></span>{tr("حذف", "Delete")}</button>
                   </div>
                 )}
               </div>
@@ -841,16 +1007,16 @@ export default function Home() {
         <div className="sidebar-footer">
           {user?.role === "admin" && (
             <button className="utility-row admin-entry" onClick={() => { setSidebarOpen(false); openAdmin(); }}>
-              <span>⌘</span><b>{tr("لوحة الإدارة", "Admin dashboard")}</b><small>{Number(adminStats?.users.pending || 0) || "ADMIN"}</small>
+              <span><Shield size={15} aria-hidden="true" /></span><b>{tr("لوحة الإدارة", "Admin dashboard")}</b><small>{Number(adminStats?.users.pending || 0) || "ADMIN"}</small>
             </button>
           )}
-          <button className="utility-row" onClick={() => fileRef.current?.click()}><span>⌁</span><b>{tr("إضافة ملف نصي", "Add text file")}</b><small>TXT</small></button>
+          <button className="utility-row" onClick={() => fileRef.current?.click()}><span><FileText size={15} aria-hidden="true" /></span><b>{tr("إضافة ملف نصي", "Add text file")}</b><small>TXT</small></button>
           <input ref={fileRef} className="sr-only" type="file" accept=".txt,.md,.csv,.json" onChange={(event) => void attachTextFile(event.target.files?.[0])} />
           {user ? (
             <div className="account-row">
               <span className="avatar">{user.name.slice(0, 1).toUpperCase()}</span>
               <span><b>{user.name}</b><small>{user.email}</small></span>
-              <button onClick={logout} aria-label={tr("تسجيل الخروج", "Sign out")}>↗</button>
+              <button onClick={logout} aria-label={tr("تسجيل الخروج", "Sign out")}><LogOut size={15} aria-hidden="true" /></button>
             </div>
           ) : (
             <button className="account-row guest" onClick={() => setAuthView("login")}>
@@ -863,32 +1029,57 @@ export default function Home() {
       <section className="workspace">
         <header className="topbar">
           <div className="topbar-start">
-            <button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label={tr("فتح القائمة", "Open menu")}>☰</button>
-            <button className="model-button"><span>{PRODUCT.model}</span><i>⌄</i></button>
+            <button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label={tr("فتح القائمة", "Open menu")}><Menu size={19} aria-hidden="true" /></button>
+            <div className="model-picker">
+              <button className="model-button" onClick={() => setModeMenuOpen((value) => !value)} aria-expanded={modeMenuOpen} aria-haspopup="menu" aria-label={`${ar ? selectedMode.ar : selectedMode.en} — ${PRODUCT.model}`}>
+                <ModeIcon mode={chatMode} />
+                <span>{ar ? selectedMode.ar : selectedMode.en}</span>
+                <ChevronDown size={14} aria-hidden="true" />
+              </button>
+              {modeMenuOpen && (
+                <div className="model-menu" role="menu" aria-label={tr("اختر وضع المساعد", "Choose assistant mode")}>
+                  <header><b>{tr("طريقة الإجابة", "Response mode")}</b><small>{PRODUCT.model}</small></header>
+                  {CHAT_MODES.map((mode) => (
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={chatMode === mode.id}
+                      className={chatMode === mode.id ? "active" : ""}
+                      key={mode.id}
+                      onClick={() => { setChatMode(mode.id); setModeMenuOpen(false); textareaRef.current?.focus(); }}
+                    >
+                      <span><ModeIcon mode={mode.id} size={17} /></span>
+                      <span><b>{ar ? mode.ar : mode.en}</b><small>{ar ? mode.descriptionAr : mode.descriptionEn}</small></span>
+                      <i />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             <span className="live-status"><i />{tr("متصل", "Online")}</span>
           </div>
           <div className="topbar-actions">
             {user?.role === "admin" && <button className="admin-top-button" onClick={openAdmin}><span>⌘</span><b>{tr("الإدارة", "Admin")}</b>{Number(adminStats?.users.pending || 0) > 0 && <i>{Number(adminStats?.users.pending || 0)}</i>}</button>}
             {!user && !sessionLoading && <button className="signin-button" onClick={() => setAuthView("login")}>{tr("تسجيل الدخول", "Sign in")}</button>}
             <button className="icon-button" onClick={() => setLang(ar ? "en" : "ar")} aria-label={tr("English", "العربية")}>{ar ? "EN" : "ع"}</button>
-            <button className="icon-button theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label={tr("تغيير المظهر", "Toggle theme")}><span>{theme === "dark" ? "☼" : "◐"}</span></button>
+            <button className="icon-button theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label={tr("تغيير المظهر", "Toggle theme")}><span>{theme === "dark" ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}</span></button>
           </div>
         </header>
 
-        <div className="conversation" aria-live="polite">
+        <div ref={conversationRef} className="conversation" aria-live="polite" onScroll={handleConversationScroll}>
           {loadingConversation ? (
             <div className="conversation-loader"><i /><p>{tr("نسترجع المحادثة…", "Loading conversation…")}</p></div>
           ) : messages.length === 0 ? (
             <section className="welcome">
               <div className="ambient-orb"><span>{PRODUCT.mark}</span><i /><i /></div>
-              <p className="eyebrow"><span>✦</span>{tr("فكّر، اكتب، وأنجز", "THINK, CREATE, MOVE")}</p>
+              <p className="eyebrow"><span><Sparkles size={13} aria-hidden="true" /></span>{tr("فكّر، اكتب، وأنجز", "THINK, CREATE, MOVE")}</p>
               <h1>{tr("وش نقدر ننجز اليوم؟", "What should we make today?")}</h1>
               <p className="welcome-copy">{tr("مساحة ذكية تساعدك تحوّل الفكرة إلى نتيجة — بسرعة، وضوح، وبأسلوبك.", "A focused AI space that turns ideas into clear, useful results — in your own style.")}</p>
               <div className="prompt-grid">
-                <button onClick={() => setInput(tr("رتّب لي أفكاري عن ", "Help me organize my thoughts about "))}><span className="prompt-icon violet">✦</span><b>{tr("رتّب أفكاري", "Organize ideas")}</b><small>{tr("حوّل الفوضى لخطة واضحة", "Turn a rough idea into a plan")}</small><i>↗</i></button>
-                <button onClick={() => setInput(tr("اكتب لي مسودة احترافية عن ", "Write a polished draft about "))}><span className="prompt-icon blue">◇</span><b>{tr("اكتب مسودة", "Write a draft")}</b><small>{tr("رسالة، محتوى، أو تقرير", "Messages, content, or reports")}</small><i>↗</i></button>
-                <button onClick={() => setInput(tr("اشرح لي ببساطة: ", "Explain this simply: "))}><span className="prompt-icon amber">≋</span><b>{tr("اشرح ببساطة", "Explain simply")}</b><small>{tr("فهم أسرع بدون تعقيد", "Learn without the jargon")}</small><i>↗</i></button>
-                <button onClick={() => void weather()}><span className="prompt-icon cyan">☼</span><b>{tr("طقس الرياض", "Riyadh weather")}</b><small>{tr("معلومة مباشرة الآن", "Live conditions right now")}</small><i>↗</i></button>
+                <button onClick={() => { setChatMode("think"); setInput(tr("رتّب لي أفكاري عن ", "Help me organize my thoughts about ")); }}><span className="prompt-icon violet"><BrainCircuit size={17} aria-hidden="true" /></span><b>{tr("رتّب أفكاري", "Organize ideas")}</b><small>{tr("حوّل الفوضى لخطة واضحة", "Turn a rough idea into a plan")}</small><i><ArrowUpRight size={14} aria-hidden="true" /></i></button>
+                <button onClick={() => { setChatMode("code"); setInput(tr("ابنِ لي واشرح الكود المطلوب لـ ", "Build and explain the code for ")); }}><span className="prompt-icon blue"><Code2 size={17} aria-hidden="true" /></span><b>{tr("برمج وحل", "Build with code")}</b><small>{tr("اكتب، راجع، وصحح الكود", "Write, review, and debug")}</small><i><ArrowUpRight size={14} aria-hidden="true" /></i></button>
+                <button onClick={() => { setChatMode("fast"); setInput(tr("اشرح لي ببساطة: ", "Explain this simply: ")); }}><span className="prompt-icon amber"><Sparkles size={17} aria-hidden="true" /></span><b>{tr("اشرح ببساطة", "Explain simply")}</b><small>{tr("فهم أسرع بدون تعقيد", "Learn without the jargon")}</small><i><ArrowUpRight size={14} aria-hidden="true" /></i></button>
+                <button onClick={() => void weather()}><span className="prompt-icon cyan"><Sun size={17} aria-hidden="true" /></span><b>{tr("طقس الرياض", "Riyadh weather")}</b><small>{tr("معلومة مباشرة الآن", "Live conditions right now")}</small><i><ArrowUpRight size={14} aria-hidden="true" /></i></button>
               </div>
             </section>
           ) : (
@@ -898,11 +1089,16 @@ export default function Home() {
                   {message.role === "assistant" && <span className="message-avatar">{PRODUCT.mark}</span>}
                   <div className="message-content">
                     <div className="message-meta"><b>{message.role === "assistant" ? (ar ? PRODUCT.nameAr : PRODUCT.name) : tr("أنت", "You")}</b>{message.state === "error" && <small>{tr("تعذّر الاتصال", "Connection issue")}</small>}</div>
-                    <p>{message.content || <span className="typing"><i /><i /><i /></span>}</p>
+                    {message.content ? (
+                      message.role === "assistant"
+                        ? <AssistantMarkdown content={message.content} copyLabel={tr("نسخ الكود", "Copy code")} copiedLabel={tr("تم النسخ", "Copied")} />
+                        : <p dir="auto">{message.content}</p>
+                    ) : <p><span className="typing"><i /><i /><i /></span></p>}
                     {message.role === "assistant" && message.content && (
                       <div className="message-actions">
-                        <button onClick={() => { void navigator.clipboard.writeText(message.content); setToast(tr("تم النسخ", "Copied")); }} aria-label={tr("نسخ", "Copy")}>▢</button>
-                        {index === messages.length - 1 && <button onClick={() => void regenerate()} aria-label={tr("إعادة المحاولة", "Regenerate")}>↻</button>}
+                        <button onClick={() => { void navigator.clipboard.writeText(message.content); setToast(tr("تم النسخ", "Copied")); }} aria-label={tr("نسخ", "Copy")} title={tr("نسخ", "Copy")}><Copy size={15} aria-hidden="true" /></button>
+                        <button onClick={() => speakMessage(message.content)} aria-label={tr("قراءة بصوت", "Read aloud")} title={tr("قراءة بصوت", "Read aloud")}><Volume2 size={15} aria-hidden="true" /></button>
+                        {index === messages.length - 1 && <button onClick={() => void regenerate()} aria-label={tr("إعادة المحاولة", "Regenerate")} title={tr("إعادة المحاولة", "Regenerate")}><RefreshCw size={15} aria-hidden="true" /></button>}
                       </div>
                     )}
                   </div>
@@ -916,16 +1112,23 @@ export default function Home() {
           )}
         </div>
 
+        {showJumpToLatest && (
+          <button className="jump-latest" type="button" onClick={jumpToLatest}>
+            <ArrowDown size={16} aria-hidden="true" />
+            <span>{tr("آخر رد", "Latest")}</span>
+          </button>
+        )}
+
         <footer className="composer-wrap">
           <form className="composer" onSubmit={submit}>
-            <button type="button" className="attach" onClick={() => fileRef.current?.click()} aria-label={tr("إرفاق ملف", "Attach file")}>＋</button>
-            <textarea ref={textareaRef} value={input} onChange={(event) => { setInput(event.target.value); event.target.style.height = "auto"; event.target.style.height = `${Math.min(event.target.scrollHeight, 180)}px`; }} onKeyDown={handleComposerKey} placeholder={tr(`اسأل ${PRODUCT.nameAr} أي شيء…`, `Ask ${PRODUCT.name} anything…`)} rows={1} maxLength={2000} aria-label={tr("اكتب رسالتك", "Write a message")} />
+            <button type="button" className="attach" onClick={() => fileRef.current?.click()} aria-label={tr("إرفاق ملف", "Attach file")} title={tr("إرفاق ملف نصي", "Attach text file")}><Paperclip size={19} aria-hidden="true" /></button>
+            <textarea ref={textareaRef} value={input} onChange={(event) => { setInput(event.target.value); event.target.style.height = "auto"; event.target.style.height = `${Math.min(event.target.scrollHeight, 180)}px`; }} onKeyDown={handleComposerKey} placeholder={tr(`اسأل ${PRODUCT.nameAr} أي شيء…`, `Ask ${PRODUCT.name} anything…`)} rows={1} maxLength={6000} aria-label={tr("اكتب رسالتك", "Write a message")} />
             <div className="composer-controls">
-              <span className="character-count">{input.length > 1600 ? `${input.length}/2000` : ""}</span>
-              {busy ? <button type="button" className="send stop" onClick={() => abortRef.current?.abort()} aria-label={tr("إيقاف", "Stop")}><i /></button> : <button type="submit" className="send" disabled={!input.trim() || (!user && remaining <= 0)} aria-label={tr("إرسال", "Send")}>↑</button>}
+              <span className="character-count">{input.length > 5200 ? `${input.length}/6000` : ""}</span>
+              {busy ? <button type="button" className="send stop" onClick={() => abortRef.current?.abort()} aria-label={tr("إيقاف", "Stop")}><Square size={14} fill="currentColor" aria-hidden="true" /></button> : <button type="submit" className="send" disabled={!input.trim() || (!user && remaining <= 0)} aria-label={tr("إرسال", "Send")}><ArrowUp size={19} strokeWidth={2.4} aria-hidden="true" /></button>}
             </div>
           </form>
-          <div className="composer-note"><span>{user ? tr("محادثاتك محفوظة بأمان", "Your chats are saved securely") : tr(`${remaining} من 5 رسائل تجريبية متبقية`, `${remaining} of 5 guest messages remaining`)}</span><i>•</i><span>{tr("تحقق من المعلومات المهمة", "Check important information")}</span></div>
+          <div className="composer-note"><span className="composer-mode-note"><ModeIcon mode={chatMode} size={11} />{ar ? selectedMode.ar : selectedMode.en}</span><i>•</i><span>{user ? tr("محادثاتك محفوظة بأمان", "Your chats are saved securely") : tr(`${remaining} من 5 رسائل تجريبية متبقية`, `${remaining} of 5 guest messages remaining`)}</span><i>•</i><span>{tr("تحقق من المعلومات المهمة", "Check important information")}</span></div>
         </footer>
       </section>
 

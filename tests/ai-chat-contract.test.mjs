@@ -190,6 +190,26 @@ test("guest history defensively removes a duplicated current prompt", async () =
   assert.equal(modelMessages.filter((item) => item.role === "user" && item.content === "Repeat this").length, 1);
 });
 
+test("code mode changes model behavior and returns the resolved mode", async () => {
+  const db = new FakeDb();
+  let modelOptions;
+  const response = await worker.fetch(request("/chat", {
+    message: "Build a parser",
+    mode: "code",
+  }, false), {
+    DB: db,
+    AI: { run: async (_model, options) => { modelOptions = options; return { response: "```js\nconst ok = true;\n```" }; } },
+  });
+
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.mode, "code");
+  assert.match(modelOptions.messages[0].content, /senior software engineering assistant/);
+  assert.match(modelOptions.messages[0].content, /GitHub-flavored Markdown/);
+  assert.equal(modelOptions.max_tokens, 900);
+  assert.equal(modelOptions.temperature, 0.3);
+});
+
 test("a stream failure refunds the reservation and reports corrected remaining", async () => {
   const db = new FakeDb();
   const response = await worker.fetch(request("/chat/stream", { message: "Failure" }, false), {

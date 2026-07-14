@@ -1,4 +1,6 @@
 import type { Metadata, Viewport } from "next";
+import "@fontsource-variable/alexandria/wght.css";
+import "@fontsource-variable/inter/wght.css";
 import { PwaRegister } from "./pwa-register";
 import "./globals.css";
 

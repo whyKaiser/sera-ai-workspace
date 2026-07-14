@@ -15,9 +15,14 @@
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next"
   },
   "dependencies": {
+    "@fontsource-variable/alexandria": "^5.2.8",
+    "@fontsource-variable/inter": "^5.2.8",
+    "lucide-react": "^1.24.0",
     "next": "^16.2.10",
     "react": "19.2.6",
-    "react-dom": "19.2.6"
+    "react-dom": "19.2.6",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.44.0",

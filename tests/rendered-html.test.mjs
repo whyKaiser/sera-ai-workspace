@@ -68,10 +68,11 @@ test("adds security headers to rendered responses", async () => {
 });
 
 test("ships the product experience instead of starter artifacts", async () => {
-  const [page, layout, css, packageJson, manifest, serviceWorker, publicHeaders, workerSource] = await Promise.all([
+  const [page, layout, css, markdown, packageJson, manifest, serviceWorker, publicHeaders, workerSource] = await Promise.all([
     readFile(new URL("app/page.tsx", root), "utf8"),
     readFile(new URL("app/layout.tsx", root), "utf8"),
     readFile(new URL("app/globals.css", root), "utf8"),
+    readFile(new URL("app/assistant-markdown.tsx", root), "utf8"),
     readFile(new URL("package.json", root), "utf8"),
     readFile(new URL("public/manifest.webmanifest", root), "utf8"),
     readFile(new URL("public/sw.js", root), "utf8"),
@@ -93,10 +94,15 @@ test("ships the product experience instead of starter artifacts", async () => {
   assert.match(page, /api\.open-meteo\.com/);
   assert.match(page, /accept="\.txt,\.md,\.csv,\.json"/);
   assert.match(page, /removeItem\("sera_auth_token"\)/);
+  assert.match(page, /type ChatMode = "fast" \| "think" \| "code"/);
+  assert.match(page, /<AssistantMarkdown/);
+  assert.match(page, /generationRef/);
   assert.doesNotMatch(page, /(?:getItem|setItem)\("sera_auth_token"\)|Bearer\s+\$\{token\}/);
 
   assert.match(layout, /manifest:\s*"\/manifest\.webmanifest"/);
   assert.match(layout, /title:\s*`\$\{SITE_NAME_AR\}/);
+  assert.match(layout, /@fontsource-variable\/alexandria/);
+  assert.match(layout, /@fontsource-variable\/inter/);
   assert.doesNotMatch(layout, /codex-preview|Starter Project|_sites-preview/);
   assert.doesNotMatch(page, /SkeletonPreview|react-loading-skeleton|codex-preview/);
   assert.doesNotMatch(packageJson, /react-loading-skeleton|site-creator-vinext-starter/);
@@ -105,6 +111,17 @@ test("ships the product experience instead of starter artifacts", async () => {
   assert.match(css, /@media \(max-width:\s*620px\)/);
   assert.match(css, /@media \(prefers-reduced-motion:\s*reduce\)/);
   assert.match(css, /\.conversation-menu/);
+  assert.match(css, /"Alexandria Variable"/);
+  assert.match(css, /\[dir="rtl"\] \.welcome h1[\s\S]*letter-spacing:\s*normal/);
+  assert.match(css, /\.markdown-body/);
+  assert.match(css, /\.code-block/);
+
+  assert.match(markdown, /ReactMarkdown/);
+  assert.match(markdown, /remarkGfm/);
+  assert.match(markdown, /noopener noreferrer/);
+  assert.doesNotMatch(markdown, /dangerouslySetInnerHTML|rehypeRaw/);
+  assert.match(packageJson, /react-markdown/);
+  assert.match(packageJson, /@fontsource-variable\/alexandria/);
 
   assert.match(workerSource, /__Host-sera_session/);
   assert.match(workerSource, /HttpOnly; Secure; SameSite=Lax/);
