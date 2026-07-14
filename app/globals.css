@@ -1352,6 +1352,64 @@ html[data-theme="light"] .code-block {
   background: color-mix(in srgb, var(--danger) 6%, transparent);
 }
 
+.message.incomplete .message-content {
+  width: min(100%, 780px);
+}
+
+.incomplete-notice {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 16px;
+  padding: 8px 9px 8px 11px;
+  border: 1px solid color-mix(in srgb, var(--accent-strong) 22%, var(--line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent-strong) 7%, var(--surface));
+  color: var(--text-soft);
+}
+
+.incomplete-notice > span {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  color: var(--accent-strong);
+}
+
+.incomplete-notice p {
+  margin: 0;
+  color: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.incomplete-notice button {
+  min-height: 34px;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 12px;
+  border-radius: 9px;
+  background: var(--accent-strong);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 650;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent-strong) 18%, transparent);
+}
+
+.incomplete-notice button:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.04);
+}
+
+.incomplete-notice button:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+
 .message-actions {
   display: flex;
   gap: 3px;
@@ -2759,6 +2817,19 @@ html[data-theme="light"] .code-block {
 
   .message-actions {
     opacity: 1;
+  }
+
+  .incomplete-notice {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .incomplete-notice p {
+    flex: 1 1 calc(100% - 28px);
+  }
+
+  .incomplete-notice button {
+    width: 100%;
   }
 
   .composer-wrap {

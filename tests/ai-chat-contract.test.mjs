@@ -105,7 +105,9 @@ function assertRegeneratePersistence(db) {
 }
 
 function assertSingleCurrentPrompt(messages) {
-  assert.equal(messages.filter((item) => item.role === "user" && item.content === "Repeat this").length, 1);
+  const prompts = messages.filter((item) => item.role === "user" && item.content.startsWith("Repeat this"));
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].content, "Repeat this\n\n/no_think");
   assert.equal(messages.some((item) => item.content === "Old answer"), false);
   assert.deepEqual(messages.slice(1, -1), [
     { role: "user", content: "Earlier" },
@@ -187,7 +189,8 @@ test("guest history defensively removes a duplicated current prompt", async () =
   });
 
   assert.equal(response.status, 200);
-  assert.equal(modelMessages.filter((item) => item.role === "user" && item.content === "Repeat this").length, 1);
+  assert.equal(modelMessages.filter((item) => item.role === "user" && item.content.startsWith("Repeat this")).length, 1);
+  assert.equal(modelMessages.at(-1).content, "Repeat this\n\n/no_think");
 });
 
 test("code mode changes model behavior and returns the resolved mode", async () => {
@@ -206,8 +209,55 @@ test("code mode changes model behavior and returns the resolved mode", async () 
   assert.equal(body.mode, "code");
   assert.match(modelOptions.messages[0].content, /senior software engineering assistant/);
   assert.match(modelOptions.messages[0].content, /GitHub-flavored Markdown/);
-  assert.equal(modelOptions.max_tokens, 900);
+  assert.equal(modelOptions.max_tokens, 3200);
   assert.equal(modelOptions.temperature, 0.3);
+  assert.equal(modelOptions.messages.at(-1).content, "Build a parser\n\n/think");
+});
+
+test("a length-limited stream is persisted and marked incomplete for continuation", async () => {
+  const db = new FakeDb();
+  const response = await worker.fetch(request("/chat/stream", { message: "Long answer" }), {
+    DB: db,
+    AI: { run: async () => new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(
+          'data: {"response":"Partial answer"}\n\n' +
+          'data: {"choices":[{"delta":{},"finish_reason":"length"}],"usage":{"completion_tokens":2000}}\n\n' +
+          "data: [DONE]\n\n",
+        ));
+        controller.close();
+      },
+    }) },
+  });
+
+  assert.equal(response.status, 200);
+  const events = await response.text();
+  assert.match(events, /event: done/);
+  assert.match(events, /"finishReason":"length"/);
+  assert.match(events, /"incomplete":true/);
+  assert.equal(db.refunds, 0);
+  assert.equal(db.writeBatches.some((batch) => batch.some((statement) => statement.sql.includes("INSERT INTO messages"))), true);
+});
+
+test("a stream that closes after a delta without a terminal marker is rejected and refunded", async () => {
+  const db = new FakeDb();
+  const response = await worker.fetch(request("/chat/stream", { message: "Interrupted" }, false), {
+    DB: db,
+    AI: { run: async () => new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"response":"Partial"}\n\n'));
+        controller.close();
+      },
+    }) },
+  });
+
+  assert.equal(response.status, 200);
+  const events = await response.text();
+  assert.match(events, /event: error/);
+  assert.match(events, /"code":"STREAM_INCOMPLETE"/);
+  assert.doesNotMatch(events, /event: done/);
+  assert.equal(db.refunds, 1);
+  assert.equal(db.writeBatches.some((batch) => batch.some((statement) => statement.sql.includes("INSERT INTO messages"))), false);
 });
 
 test("a stream failure refunds the reservation and reports corrected remaining", async () => {

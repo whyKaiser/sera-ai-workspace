@@ -97,6 +97,9 @@ test("ships the product experience instead of starter artifacts", async () => {
   assert.match(page, /type ChatMode = "fast" \| "think" \| "code"/);
   assert.match(page, /<AssistantMarkdown/);
   assert.match(page, /generationRef/);
+  assert.match(page, /class StreamIncompleteError/);
+  assert.match(page, /if \(!receivedDone\)/);
+  assert.match(page, /continueResponse/);
   assert.doesNotMatch(page, /(?:getItem|setItem)\("sera_auth_token"\)|Bearer\s+\$\{token\}/);
 
   assert.match(layout, /manifest:\s*"\/manifest\.webmanifest"/);
@@ -115,6 +118,7 @@ test("ships the product experience instead of starter artifacts", async () => {
   assert.match(css, /\[dir="rtl"\] \.welcome h1[\s\S]*letter-spacing:\s*normal/);
   assert.match(css, /\.markdown-body/);
   assert.match(css, /\.code-block/);
+  assert.match(css, /\.incomplete-notice/);
 
   assert.match(markdown, /ReactMarkdown/);
   assert.match(markdown, /remarkGfm/);

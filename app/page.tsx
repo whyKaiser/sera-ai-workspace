@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ArrowUpRight,
@@ -57,7 +58,7 @@ type Message = {
   id: string;
   role: "user" | "assistant";
   content: string;
-  state?: "sending" | "complete" | "error";
+  state?: "sending" | "streaming" | "complete" | "incomplete" | "stopped" | "error";
 };
 type User = { id: string; email: string; name: string; role: string };
 type AccountStatus = "pending" | "approved" | "blocked";
@@ -105,10 +106,13 @@ class ApiError extends Error {
 }
 
 class StreamUnavailableError extends Error {}
+class StreamIncompleteError extends Error {}
 
 type ChatStreamResult = {
   conversationId?: string;
   remaining?: number;
+  incomplete?: boolean;
+  finishReason?: string;
 };
 
 function id() {
@@ -126,6 +130,13 @@ function ModeIcon({ mode, size = 15 }: { mode: ChatMode; size?: number }) {
 function cleanTitle(value: string) {
   const oneLine = value.replace(/\s+/g, " ").trim();
   return oneLine.length > 38 ? `${oneLine.slice(0, 38)}…` : oneLine;
+}
+
+function looksLikeIncompleteText(value: string) {
+  const text = value.trim();
+  if (!text) return false;
+  if ((text.match(/```/g) || []).length % 2 === 1) return true;
+  return /(?:^|\s)[\p{Script=Arabic}]$/u.test(text);
 }
 
 export default function Home() {
@@ -397,6 +408,10 @@ export default function Home() {
     generationRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
+    setMessages((current) => current.flatMap((message) => {
+      if (message.state !== "streaming") return [message];
+      return message.content ? [{ ...message, state: "stopped" as const }] : [];
+    }));
     setBusy(false);
   }
 
@@ -470,6 +485,10 @@ export default function Home() {
           state: "complete",
         }) as Message,
       );
+      const lastAssistantIndex = items.findLastIndex((message) => message.role === "assistant");
+      if (lastAssistantIndex >= 0 && looksLikeIncompleteText(items[lastAssistantIndex].content)) {
+        items[lastAssistantIndex] = { ...items[lastAssistantIndex], state: "incomplete" };
+      }
       setMessages(items);
     } catch {
       if (requestId !== conversationRequestRef.current) return;
@@ -603,7 +622,7 @@ export default function Home() {
       const chunk = queuedDelta;
       queuedDelta = "";
       setMessages((current) => current.map((message) => message.id === messageId
-        ? { ...message, content: `${message.content}${chunk}`, state: "complete" }
+        ? { ...message, content: `${message.content}${chunk}`, state: "streaming" }
         : message));
     };
 
@@ -616,6 +635,9 @@ export default function Home() {
       const conversationId = value.conversation_id ?? value.conversationId;
       if (typeof conversationId === "string" && conversationId) result.conversationId = conversationId;
       if (value.remaining !== undefined && Number.isFinite(Number(value.remaining))) result.remaining = Number(value.remaining);
+      if (typeof value.incomplete === "boolean") result.incomplete = value.incomplete;
+      const finishReason = value.finish_reason ?? value.finishReason;
+      if (typeof finishReason === "string" && finishReason) result.finishReason = finishReason;
     };
 
     const dispatch = (block: string) => {
@@ -634,6 +656,9 @@ export default function Home() {
       const raw = dataLines.join("\n");
       if (raw === "[DONE]") {
         receivedDone = true;
+        setMessages((current) => current.map((message) => message.id === messageId
+          ? { ...message, state: result.incomplete ? "incomplete" : "complete" }
+          : message));
         return;
       }
       let payload: unknown = raw;
@@ -657,8 +682,11 @@ export default function Home() {
         const finalText = record.reply ?? record.content;
         if (!receivedDelta && typeof finalText === "string" && finalText && generationRef.current === runId) {
           receivedDelta = true;
-          setMessages((current) => current.map((message) => message.id === messageId ? { ...message, content: finalText, state: "complete" } : message));
+          setMessages((current) => current.map((message) => message.id === messageId ? { ...message, content: finalText } : message));
         }
+        setMessages((current) => current.map((message) => message.id === messageId
+          ? { ...message, state: result.incomplete ? "incomplete" : "complete" }
+          : message));
         return;
       }
       if (kind === "error") {
@@ -674,24 +702,30 @@ export default function Home() {
       queueDelta(delta);
     };
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let separator = buffer.match(/\r?\n\r?\n/);
-      while (separator?.index !== undefined) {
-        const index = separator.index;
-        const block = buffer.slice(0, index);
-        buffer = buffer.slice(index + separator[0].length);
-        dispatch(block);
-        separator = buffer.match(/\r?\n\r?\n/);
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let separator = buffer.match(/\r?\n\r?\n/);
+        while (separator?.index !== undefined) {
+          const index = separator.index;
+          const block = buffer.slice(0, index);
+          buffer = buffer.slice(index + separator[0].length);
+          dispatch(block);
+          separator = buffer.match(/\r?\n\r?\n/);
+        }
       }
+      buffer += decoder.decode();
+      if (buffer.trim()) dispatch(buffer);
+    } finally {
+      if (animationFrame !== null) window.cancelAnimationFrame(animationFrame);
+      flushDelta();
     }
-    buffer += decoder.decode();
-    if (buffer.trim()) dispatch(buffer);
-    if (animationFrame !== null) window.cancelAnimationFrame(animationFrame);
-    flushDelta();
-    if (!receivedDelta && !receivedDone) throw new Error("The stream ended without a response");
+    if (!receivedDone) throw new StreamIncompleteError("The stream ended before the done event");
+    setMessages((current) => current.map((message) => message.id === messageId
+      ? { ...message, state: result.incomplete ? "incomplete" : "complete" }
+      : message));
     return result;
   }
 
@@ -732,7 +766,7 @@ export default function Home() {
     }
 
     const assistantId = id();
-    setMessages((current) => [...current, { id: assistantId, role: "assistant", content: "", state: "complete" }]);
+    setMessages((current) => [...current, { id: assistantId, role: "assistant", content: "", state: "streaming" }]);
     const historyMessages = repeat && currentMessages.at(-1)?.role === "user"
       ? currentMessages.slice(0, -1)
       : currentMessages;
@@ -761,9 +795,14 @@ export default function Home() {
         result = {
           conversationId: typeof data.conversation_id === "string" ? data.conversation_id : undefined,
           remaining: typeof data.remaining === "number" ? data.remaining : undefined,
+          incomplete: data.incomplete === true,
+          finishReason: typeof data.finishReason === "string" ? data.finishReason : undefined,
         };
       }
       if (generationRef.current !== runId) return;
+      setMessages((current) => current.map((message) => message.id === assistantId
+        ? { ...message, state: result.incomplete ? "incomplete" : "complete" }
+        : message));
       if (typeof result.remaining === "number") updateRemaining(result.remaining);
       if (result.conversationId && result.conversationId !== activeConversation) {
         const serverConversationId = result.conversationId;
@@ -781,9 +820,12 @@ export default function Home() {
       if (error instanceof DOMException && error.name === "AbortError") {
         setMessages((current) => current.flatMap((message) => {
           if (message.id !== assistantId) return [message];
-          return message.content ? [{ ...message, state: "complete" as const }] : [];
+          return message.content ? [{ ...message, state: "stopped" as const }] : [];
         }));
         return;
+      }
+      if (error instanceof ApiError && typeof error.data.remaining === "number") {
+        updateRemaining(error.data.remaining);
       }
       if (error instanceof ApiError && error.status === 429) {
         updateRemaining(0);
@@ -792,6 +834,16 @@ export default function Home() {
         setMessages((current) => current.map((message) => message.id === assistantId ? {
           ...message,
           content: message.content || tr("وصلت للحد المتاح حاليًا. جرّب لاحقًا.", "You reached the current limit. Please try again later."),
+          state: "error",
+        } : message));
+      } else if (error instanceof StreamIncompleteError || (error instanceof ApiError && error.data.code === "STREAM_INCOMPLETE")) {
+        setToast(tr("انقطع الرد قبل ما يكتمل. أعد المحاولة.", "The response was interrupted. Please try again."));
+        setMessages((current) => current.map((message) => message.id === assistantId ? {
+          ...message,
+          content: message.content || tr(
+            "انقطع الرد قبل ما يكتمل. أعد المحاولة.",
+            "The response stopped before it finished. Please try again.",
+          ),
           state: "error",
         } : message));
       } else {
@@ -832,6 +884,14 @@ export default function Home() {
     const prompt = base[lastUserIndex].content;
     setMessages(base);
     await runPrompt(prompt, base, true);
+  }
+
+  async function continueResponse() {
+    if (busy || messages.at(-1)?.state !== "incomplete") return;
+    await runPrompt(tr(
+      "كمّل الرد السابق من نفس النقطة مباشرة، وأكمل الجملة الناقصة بدون تكرار ما سبق.",
+      "Continue the previous response exactly where it stopped. Finish the incomplete sentence without repeating earlier content.",
+    ));
   }
 
   function speakMessage(content: string) {
@@ -1085,15 +1145,30 @@ export default function Home() {
           ) : (
             <div className="message-list">
               {messages.map((message, index) => (
-                <article key={message.id} className={`message ${message.role} ${message.state === "error" ? "error" : ""}`}>
+                <article key={message.id} className={`message ${message.role} ${message.state || "complete"}`}>
                   {message.role === "assistant" && <span className="message-avatar">{PRODUCT.mark}</span>}
                   <div className="message-content">
-                    <div className="message-meta"><b>{message.role === "assistant" ? (ar ? PRODUCT.nameAr : PRODUCT.name) : tr("أنت", "You")}</b>{message.state === "error" && <small>{tr("تعذّر الاتصال", "Connection issue")}</small>}</div>
+                    <div className="message-meta">
+                      <b>{message.role === "assistant" ? (ar ? PRODUCT.nameAr : PRODUCT.name) : tr("أنت", "You")}</b>
+                      {message.state === "streaming" && <small>{tr("يكتب…", "Writing…")}</small>}
+                      {message.state === "incomplete" && <small>{tr("رد غير مكتمل", "Incomplete response")}</small>}
+                      {message.state === "stopped" && <small>{tr("تم الإيقاف", "Stopped")}</small>}
+                      {message.state === "error" && <small>{tr("تعذّر الاتصال", "Connection issue")}</small>}
+                    </div>
                     {message.content ? (
                       message.role === "assistant"
                         ? <AssistantMarkdown content={message.content} copyLabel={tr("نسخ الكود", "Copy code")} copiedLabel={tr("تم النسخ", "Copied")} />
                         : <p dir="auto">{message.content}</p>
                     ) : <p><span className="typing"><i /><i /><i /></span></p>}
+                    {message.state === "incomplete" && index === messages.length - 1 && (
+                      <div className="incomplete-notice" role="status">
+                        <span><AlertTriangle size={17} aria-hidden="true" /></span>
+                        <p>{tr("وصل الرد للحد قبل ما يكتمل.", "The response reached its length limit before finishing.")}</p>
+                        <button onClick={() => void continueResponse()} disabled={busy}>
+                          {tr("كمّل الرد", "Continue response")}<ArrowDown size={15} aria-hidden="true" />
+                        </button>
+                      </div>
+                    )}
                     {message.role === "assistant" && message.content && (
                       <div className="message-actions">
                         <button onClick={() => { void navigator.clipboard.writeText(message.content); setToast(tr("تم النسخ", "Copied")); }} aria-label={tr("نسخ", "Copy")} title={tr("نسخ", "Copy")}><Copy size={15} aria-hidden="true" /></button>
@@ -1104,7 +1179,7 @@ export default function Home() {
                   </div>
                 </article>
               ))}
-              {busy && !messages.some((message) => message.role === "assistant" && message.content === "") && (
+              {busy && !messages.some((message) => message.role === "assistant" && message.state === "streaming") && (
                 <article className="message assistant"><span className="message-avatar">{PRODUCT.mark}</span><div className="message-content"><div className="message-meta"><b>{ar ? PRODUCT.nameAr : PRODUCT.name}</b></div><p><span className="typing"><i /><i /><i /></span></p></div></article>
               )}
               <div ref={endRef} />
@@ -1125,7 +1200,7 @@ export default function Home() {
             <textarea ref={textareaRef} value={input} onChange={(event) => { setInput(event.target.value); event.target.style.height = "auto"; event.target.style.height = `${Math.min(event.target.scrollHeight, 180)}px`; }} onKeyDown={handleComposerKey} placeholder={tr(`اسأل ${PRODUCT.nameAr} أي شيء…`, `Ask ${PRODUCT.name} anything…`)} rows={1} maxLength={6000} aria-label={tr("اكتب رسالتك", "Write a message")} />
             <div className="composer-controls">
               <span className="character-count">{input.length > 5200 ? `${input.length}/6000` : ""}</span>
-              {busy ? <button type="button" className="send stop" onClick={() => abortRef.current?.abort()} aria-label={tr("إيقاف", "Stop")}><Square size={14} fill="currentColor" aria-hidden="true" /></button> : <button type="submit" className="send" disabled={!input.trim() || (!user && remaining <= 0)} aria-label={tr("إرسال", "Send")}><ArrowUp size={19} strokeWidth={2.4} aria-hidden="true" /></button>}
+              {busy ? <button type="button" className="send stop" onClick={cancelGeneration} aria-label={tr("إيقاف", "Stop")}><Square size={14} fill="currentColor" aria-hidden="true" /></button> : <button type="submit" className="send" disabled={!input.trim() || (!user && remaining <= 0)} aria-label={tr("إرسال", "Send")}><ArrowUp size={19} strokeWidth={2.4} aria-hidden="true" /></button>}
             </div>
           </form>
           <div className="composer-note"><span className="composer-mode-note"><ModeIcon mode={chatMode} size={11} />{ar ? selectedMode.ar : selectedMode.en}</span><i>•</i><span>{user ? tr("محادثاتك محفوظة بأمان", "Your chats are saved securely") : tr(`${remaining} من 5 رسائل تجريبية متبقية`, `${remaining} of 5 guest messages remaining`)}</span><i>•</i><span>{tr("تحقق من المعلومات المهمة", "Check important information")}</span></div>

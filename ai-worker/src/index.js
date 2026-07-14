@@ -11,21 +11,22 @@ const BASE_SYSTEM_PROMPT = [
   "Reply naturally in the user's language. Be accurate, practical, and honest about uncertainty.",
   "Never invent current facts, tool use, web access, citations, or sources.",
   "Use GitHub-flavored Markdown when structure helps. Label fenced code blocks with the correct language.",
+  "Fit the answer within the available output budget. Prefer a concise complete answer over an unfinished long answer, and never intentionally stop mid-sentence.",
 ].join(" ");
 const CHAT_MODE_CONFIG = {
   fast: {
     instruction: "Prioritize a direct, concise answer. Expand only when useful or requested.",
-    maxTokens: 650,
+    maxTokens: 2000,
     temperature: 0.5,
   },
   think: {
     instruction: "Analyze complex requests carefully, check assumptions, and give a clear conclusion with verifiable steps. Do not reveal hidden chain-of-thought; provide only a concise reasoning summary when helpful.",
-    maxTokens: 900,
+    maxTokens: 3200,
     temperature: 0.35,
   },
   code: {
     instruction: "Act as a senior software engineering assistant. Produce runnable code, state important assumptions, debug precisely, and explain commands and changes. Use fenced code blocks with language labels.",
-    maxTokens: 900,
+    maxTokens: 3200,
     temperature: 0.3,
   },
 };
@@ -40,6 +41,10 @@ let lastRateCleanup = 0;
 function resolveChatMode(value) {
   const id = typeof value === "string" && Object.hasOwn(CHAT_MODE_CONFIG, value) ? value : "fast";
   return { id, ...CHAT_MODE_CONFIG[id] };
+}
+
+function modelUserMessage(message, mode) {
+  return `${message}\n\n${mode.id === "fast" ? "/no_think" : "/think"}`;
 }
 
 function securityHeaders(origin = "") {
@@ -570,8 +575,41 @@ export function streamedText(payload) {
   if (typeof payload.text === "string") return payload.text;
   if (typeof payload.delta === "string") return payload.delta;
   if (typeof payload.delta?.content === "string") return payload.delta.content;
+  if (typeof payload.choices?.[0]?.text === "string") return payload.choices[0].text;
+  if (typeof payload.choices?.[0]?.message?.content === "string") return payload.choices[0].message.content;
   if (typeof payload.choices?.[0]?.delta?.content === "string") return payload.choices[0].delta.content;
   return "";
+}
+
+function streamedMetadata(payload) {
+  if (!payload || typeof payload !== "object") return { finishReason: "", usage: null };
+  const choice = Array.isArray(payload.choices) ? payload.choices[0] : null;
+  const finishReason = choice?.finish_reason ?? choice?.stop_reason ?? payload.finish_reason ?? payload.stop_reason;
+  const usage = payload.usage && typeof payload.usage === "object" ? payload.usage : null;
+  return {
+    finishReason: typeof finishReason === "string" ? finishReason : "",
+    usage,
+  };
+}
+
+function outputTokenCount(usage) {
+  if (!usage || typeof usage !== "object") return null;
+  const value = usage.completion_tokens ?? usage.output_tokens;
+  return Number.isFinite(Number(value)) ? Number(value) : null;
+}
+
+function lengthLimited(reason) {
+  return ["length", "model_length", "max_tokens", "max_length"].includes(String(reason || "").toLowerCase());
+}
+
+export function likelyIncompleteReply(reply, finishReason = "", usage = null, maxTokens = 0) {
+  if (lengthLimited(finishReason)) return true;
+  const outputTokens = outputTokenCount(usage);
+  if (outputTokens !== null && maxTokens > 0 && outputTokens >= maxTokens) return true;
+  const text = String(reply || "").trim();
+  if (!text) return false;
+  if ((text.match(/```/g) || []).length % 2 === 1) return true;
+  return /(?:^|\s)[\p{Script=Arabic}]$/u.test(text);
 }
 
 function parseUpstreamFrame(frame) {
@@ -581,14 +619,16 @@ function parseUpstreamFrame(frame) {
     .map((line) => line.slice(5).trimStart())
     .join("\n")
     .trim();
-  if (!data) return { deltas: [], done: false };
-  if (data === "[DONE]") return { deltas: [], done: true };
+  if (!data) return { deltas: [], done: false, finishReason: "", usage: null };
+  if (data === "[DONE]") return { deltas: [], done: true, finishReason: "", usage: null };
 
   try {
-    const text = streamedText(JSON.parse(data));
-    return { deltas: text ? [text] : [], done: false };
+    const payload = JSON.parse(data);
+    const text = streamedText(payload);
+    const metadata = streamedMetadata(payload);
+    return { deltas: text ? [text] : [], done: false, ...metadata };
   } catch {
-    return { deltas: [], done: false };
+    return { deltas: [], done: false, finishReason: "", usage: null };
   }
 }
 
@@ -596,6 +636,8 @@ export function parseUpstreamSse(buffer = "", chunk = "", flush = false) {
   let source = `${buffer}${chunk}`;
   const deltas = [];
   let done = false;
+  let finishReason = "";
+  let usage = null;
   let boundary = source.search(/\r?\n\r?\n/);
 
   while (!done && boundary !== -1) {
@@ -605,6 +647,8 @@ export function parseUpstreamSse(buffer = "", chunk = "", flush = false) {
     const parsed = parseUpstreamFrame(frame);
     deltas.push(...parsed.deltas);
     done = parsed.done;
+    if (parsed.finishReason) finishReason = parsed.finishReason;
+    if (parsed.usage) usage = parsed.usage;
     boundary = source.search(/\r?\n\r?\n/);
   }
 
@@ -612,10 +656,12 @@ export function parseUpstreamSse(buffer = "", chunk = "", flush = false) {
     const parsed = parseUpstreamFrame(source);
     deltas.push(...parsed.deltas);
     done = parsed.done;
+    if (parsed.finishReason) finishReason = parsed.finishReason;
+    if (parsed.usage) usage = parsed.usage;
     source = "";
   }
 
-  return { buffer: done ? "" : source, deltas, done };
+  return { buffer: done ? "" : source, deltas, done, finishReason, usage };
 }
 
 async function persistChatTurn(env, user, conversation, conversationId, message, reply, regeneratedTurn) {
@@ -706,7 +752,7 @@ async function handleChatStream(request, env, headers, requestId, ipHash) {
 
     const systemPrompt = `${BASE_SYSTEM_PROMPT} ${mode.instruction}`;
     const modelStream = await env.AI.run(MODEL, {
-      messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: message }],
+      messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: modelUserMessage(message, mode) }],
       max_tokens: mode.maxTokens,
       temperature: mode.temperature,
       stream: true,
@@ -726,6 +772,8 @@ async function handleChatStream(request, env, headers, requestId, ipHash) {
         let reply = "";
         let parserBuffer = "";
         let upstreamDone = false;
+        let finishReason = "";
+        let usage = null;
         let doneSent = false;
 
         try {
@@ -738,6 +786,8 @@ async function handleChatStream(request, env, headers, requestId, ipHash) {
             const parsed = parseUpstreamSse(parserBuffer, decoder.decode(value, { stream: true }));
             parserBuffer = parsed.buffer;
             upstreamDone = parsed.done;
+            if (parsed.finishReason) finishReason = parsed.finishReason;
+            if (parsed.usage) usage = parsed.usage;
             for (const text of parsed.deltas) {
               reply += text;
               controller.enqueue(encodeSseEvent(encoder, "delta", { text }));
@@ -747,16 +797,27 @@ async function handleChatStream(request, env, headers, requestId, ipHash) {
           if (!upstreamDone) {
             const parsed = parseUpstreamSse(parserBuffer, decoder.decode(), true);
             upstreamDone = parsed.done;
+            if (parsed.finishReason) finishReason = parsed.finishReason;
+            if (parsed.usage) usage = parsed.usage;
             for (const text of parsed.deltas) {
               reply += text;
               controller.enqueue(encodeSseEvent(encoder, "delta", { text }));
             }
           }
           if (cancelled) return;
+          if (!upstreamDone && !finishReason) throw new HttpError(502, "STREAM_INCOMPLETE", "The model stream ended before completion");
           if (!reply.trim()) throw new Error("Empty model response");
 
-          const messages = await persistChatTurn(env, user, conversation, conversationId, message, reply.trim(), regeneratedTurn);
-          controller.enqueue(encodeSseEvent(encoder, "done", { conversationId, messages: user ? messages : null }));
+          const cleanReply = reply.trim();
+          const incomplete = likelyIncompleteReply(cleanReply, finishReason, usage, mode.maxTokens);
+          const messages = await persistChatTurn(env, user, conversation, conversationId, message, cleanReply, regeneratedTurn);
+          controller.enqueue(encodeSseEvent(encoder, "done", {
+            conversationId,
+            messages: user ? messages : null,
+            finishReason: finishReason || (incomplete ? "suspected_length" : "stop"),
+            incomplete,
+            outputTokens: outputTokenCount(usage),
+          }));
           doneSent = true;
           controller.close();
         } catch (error) {
@@ -772,9 +833,11 @@ async function handleChatStream(request, env, headers, requestId, ipHash) {
             }
           }
           try {
+            const streamError = error instanceof HttpError && error.code === "STREAM_INCOMPLETE";
             controller.enqueue(encodeSseEvent(encoder, "error", {
-              error: "Something went wrong. Try again later",
-              code: "STREAM_ERROR",
+              error: streamError ? "The response stopped before it finished. Try again" : "Something went wrong. Try again later",
+              code: streamError ? "STREAM_INCOMPLETE" : "STREAM_ERROR",
+              status: streamError ? 502 : 500,
               remaining: refunded ? Math.min(limit, quota.remaining + 1) : quota.remaining,
               limit,
             }));
@@ -875,12 +938,14 @@ async function handleChat(request, env, url, headers, requestId, ipHash) {
 
     const systemPrompt = `${BASE_SYSTEM_PROMPT} ${mode.instruction}`;
     const result = await env.AI.run(MODEL, {
-      messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: message }],
+      messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: modelUserMessage(message, mode) }],
       max_tokens: mode.maxTokens,
       temperature: mode.temperature,
     });
-    const reply = String(result?.response || "").trim();
+    const reply = streamedText(result).trim();
     if (!reply) throw new Error("Empty model response");
+    const metadata = streamedMetadata(result);
+    const incomplete = likelyIncompleteReply(reply, metadata.finishReason, metadata.usage, mode.maxTokens);
 
     let userMessageId = null;
     let assistantMessageId = null;
@@ -899,6 +964,9 @@ async function handleChat(request, env, url, headers, requestId, ipHash) {
       remaining: quota.remaining,
       limit,
       mode: mode.id,
+      finishReason: metadata.finishReason || (incomplete ? "suspected_length" : "stop"),
+      incomplete,
+      outputTokens: outputTokenCount(metadata.usage),
     }, 200, {
       ...headers,
       ...(conversationId ? { "x-conversation-id": conversationId } : {}),
