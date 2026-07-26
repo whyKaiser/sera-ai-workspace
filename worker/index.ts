@@ -19,7 +19,7 @@ const hopByHopHeaders = new Set([
 
 interface Env {
   ASSETS: Fetcher;
-  CORE: Fetcher;
+  CORE?: Fetcher;
   DB: D1Database;
   IMAGES: {
     input(stream: ReadableStream): {
@@ -180,7 +180,9 @@ async function proxyApiRequest(request: Request, env: Env): Promise<Response> {
 
   let upstreamResponse: Response;
   try {
-    upstreamResponse = await env.CORE.fetch(upstreamRequest);
+    upstreamResponse = env.CORE
+      ? await env.CORE.fetch(upstreamRequest)
+      : await fetch(upstreamRequest);
   } catch {
     const headers = new Headers({
       "Content-Type": "application/json; charset=utf-8",
