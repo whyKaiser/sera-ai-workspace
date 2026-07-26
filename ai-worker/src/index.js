@@ -407,18 +407,18 @@ async function handleConversations(request, env, url, headers, requestId) {
     if (request.method === "GET") {
       const limit = boundedInteger(url.searchParams.get("limit"), 50, 1, 100);
       const query = String(url.searchParams.get("q") || "").trim().slice(0, 100);
-      const likeQuery = `%${query}%`;
       const rows = await env.DB.prepare(`
         SELECT c.id, c.title, c.created_at, c.updated_at,
           COUNT(m.id) AS message_count,
           COALESCE((SELECT content FROM messages lm WHERE lm.conversation_id = c.id ORDER BY lm.created_at DESC LIMIT 1), '') AS preview
         FROM conversations c LEFT JOIN messages m ON m.conversation_id = c.id
         WHERE c.user_id = ?
-          AND (? = '' OR c.title LIKE ? OR EXISTS (
-            SELECT 1 FROM messages sm WHERE sm.conversation_id = c.id AND sm.content LIKE ?
+          AND (? = '' OR instr(lower(c.title), lower(?)) > 0 OR EXISTS (
+            SELECT 1 FROM messages sm
+            WHERE sm.conversation_id = c.id AND instr(lower(sm.content), lower(?)) > 0
           ))
         GROUP BY c.id ORDER BY c.updated_at DESC LIMIT ?
-      `).bind(user.id, query, likeQuery, likeQuery, limit).all();
+      `).bind(user.id, query, query, query, limit).all();
       return json({ conversations: rows.results || [] }, 200, headers, requestId);
     }
     if (request.method === "POST") {
@@ -517,9 +517,10 @@ async function handleAdmin(request, env, url, headers, requestId) {
     const rows = await env.DB.prepare(`
       SELECT u.id, u.email, u.name, u.status, u.role, u.created_at, COALESCE(uc.message_count, 0) AS messages_today
       FROM users u LEFT JOIN usage_counters uc ON uc.subject_type = 'user' AND uc.subject_id = u.id AND uc.usage_date = ?
-      WHERE (? = '' OR u.status = ?) AND (? = '' OR u.email LIKE ? OR u.name LIKE ?)
+      WHERE (? = '' OR u.status = ?)
+        AND (? = '' OR instr(lower(u.email), lower(?)) > 0 OR instr(lower(u.name), lower(?)) > 0)
       ORDER BY u.created_at DESC LIMIT ?
-    `).bind(today, status || "", status || "", query, `%${query}%`, `%${query}%`, limit).all();
+    `).bind(today, status || "", status || "", query, query, query, limit).all();
     return json({ users: rows.results || [] }, 200, headers, requestId);
   }
 
