@@ -31,6 +31,9 @@ const MAX_MESSAGE_CHARS = 6000;
 const SESSION_DAYS = 30;
 const RATE_RETENTION_MS = 2 * 24 * 60 * 60 * 1000;
 const RATE_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const EVENT_RETENTION_DAYS = 30;
+const USAGE_RETENTION_DAYS = 35;
+const REVOKED_SHARE_RETENTION_DAYS = 7;
 const BASE_SYSTEM_PROMPT = [
   "You are SERA, a polished, helpful bilingual Arabic and English assistant.",
   "Reply naturally in the user's language. Be accurate, practical, and honest about uncertainty.",
@@ -156,6 +159,23 @@ function scheduleRateWindowCleanup(db, ctx) {
       console.error(JSON.stringify({ message: String(error?.message || error), phase: "rate_window_cleanup" }));
     });
   if (ctx?.waitUntil) ctx.waitUntil(cleanup);
+}
+
+async function cleanupExpiredData(db, now = new Date()) {
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const eventCutoff = new Date(nowMs - EVENT_RETENTION_DAYS * 86_400_000).toISOString();
+  const usageCutoff = new Date(nowMs - USAGE_RETENTION_DAYS * 86_400_000).toISOString().slice(0, 10);
+  const revokedShareCutoff = new Date(nowMs - REVOKED_SHARE_RETENTION_DAYS * 86_400_000).toISOString();
+
+  return db.batch([
+    db.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(nowIso),
+    db.prepare("DELETE FROM conversation_shares WHERE expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)")
+      .bind(nowIso, revokedShareCutoff),
+    db.prepare("DELETE FROM rate_windows WHERE window_start < ?").bind(nowMs - RATE_RETENTION_MS),
+    db.prepare("DELETE FROM system_events WHERE created_at < ?").bind(eventCutoff),
+    db.prepare("DELETE FROM usage_counters WHERE usage_date < ?").bind(usageCutoff),
+  ]);
 }
 
 async function reserveDailyUsage(db, type, subjectId, limit) {
@@ -987,6 +1007,17 @@ const worker = {
       return errorResponse("Something went wrong. Try again later", "INTERNAL_ERROR", 500, headers, requestId);
     }
   },
+  async scheduled(_controller, env, ctx) {
+    const cleanup = (async () => {
+      await initDb(env.DB);
+      await cleanupExpiredData(env.DB);
+    })().catch((error) => {
+      console.error(JSON.stringify({ message: String(error?.message || error), phase: "scheduled_cleanup" }));
+      throw error;
+    });
+    ctx.waitUntil(cleanup);
+  },
 };
 
+export { cleanupExpiredData };
 export default worker;

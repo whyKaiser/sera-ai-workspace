@@ -77,3 +77,9 @@ text files in the browser. R2 requires both a `FILES` binding and
 The API also enforces a conservative global limit of 20 AI requests per UTC day.
 This is designed for the Workers Free plan: once reached, SERA pauses AI replies
 until the next reset instead of attempting paid overage.
+
+The API runs one free scheduled cleanup each day. It removes expired sessions
+and shares, old rate-limit windows, usage counters older than 35 days, and
+system events older than 30 days. D1 Time Travel supplies automatic recovery
+for the retention period included with the Cloudflare Free plan, so SERA does
+not create a paid R2 backup bucket or any billable backup service.
