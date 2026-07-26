@@ -864,38 +864,6 @@ export default function Home() {
     setToast(tr("بدأت القراءة", "Reading aloud"));
   }
 
-  async function weather() {
-    if (busy) return;
-    const runId = ++generationRef.current;
-    const question = tr("كيف أجواء الرياض الآن؟", "What is Riyadh weather like now?");
-    setMessages((current) => [...current, { id: createId(), role: "user", content: question }]);
-    setBusy(true);
-    try {
-      const response = await fetch(
-        "https://api.open-meteo.com/v1/forecast?latitude=24.7136&longitude=46.6753&current=temperature_2m,apparent_temperature,wind_speed_10m&timezone=Asia%2FRiyadh",
-      );
-      if (!response.ok) throw new Error();
-      const data = (await response.json()) as {
-        current: { temperature_2m: number; apparent_temperature: number; wind_speed_10m: number };
-      };
-      const current = data.current;
-      const answer = tr(
-        `الرياض الآن ${Math.round(current.temperature_2m)}°، والمحسوسة ${Math.round(current.apparent_temperature)}°، وسرعة الرياح ${Math.round(current.wind_speed_10m)} كم/س.`,
-        `Riyadh is ${Math.round(current.temperature_2m)}°C now, feels like ${Math.round(current.apparent_temperature)}°C, with ${Math.round(current.wind_speed_10m)} km/h winds.`,
-      );
-      if (runId !== generationRef.current) return;
-      setMessages((items) => [...items, { id: createId(), role: "assistant", content: answer }]);
-    } catch {
-      if (runId !== generationRef.current) return;
-      setMessages((items) => [
-        ...items,
-        { id: createId(), role: "assistant", content: tr("تعذّر جلب الطقس الآن.", "Weather is unavailable right now."), state: "error" },
-      ]);
-    } finally {
-      if (runId === generationRef.current) setBusy(false);
-    }
-  }
-
   async function attachTextFile(file: File | undefined) {
     if (!file) return;
     if (file.size > MAX_TEXT_FILE_BYTES || !/\.(txt|md|csv|json)$/i.test(file.name)) {
@@ -1139,7 +1107,7 @@ export default function Home() {
                 <button onClick={() => { setChatMode("think"); setInput(tr("رتّب لي أفكاري عن ", "Help me organize my thoughts about ")); }}><span className="prompt-icon violet"><BrainCircuit size={17} aria-hidden="true" /></span><b>{tr("رتّب أفكاري", "Organize ideas")}</b><small>{tr("حوّل الفوضى لخطة واضحة", "Turn a rough idea into a plan")}</small><i><ArrowUpRight size={14} aria-hidden="true" /></i></button>
                 <button onClick={() => { setChatMode("code"); setInput(tr("ابنِ لي واشرح الكود المطلوب لـ ", "Build and explain the code for ")); }}><span className="prompt-icon blue"><Code2 size={17} aria-hidden="true" /></span><b>{tr("برمج وحل", "Build with code")}</b><small>{tr("اكتب، راجع، وصحح الكود", "Write, review, and debug")}</small><i><ArrowUpRight size={14} aria-hidden="true" /></i></button>
                 <button onClick={() => { setChatMode("fast"); setInput(tr("اشرح لي ببساطة: ", "Explain this simply: ")); }}><span className="prompt-icon amber"><Sparkles size={17} aria-hidden="true" /></span><b>{tr("اشرح ببساطة", "Explain simply")}</b><small>{tr("فهم أسرع بدون تعقيد", "Learn without the jargon")}</small><i><ArrowUpRight size={14} aria-hidden="true" /></i></button>
-                <button onClick={() => void weather()}><span className="prompt-icon cyan"><Sun size={17} aria-hidden="true" /></span><b>{tr("طقس الرياض", "Riyadh weather")}</b><small>{tr("معلومة مباشرة الآن", "Live conditions right now")}</small><i><ArrowUpRight size={14} aria-hidden="true" /></i></button>
+                <button onClick={() => { setChatMode("fast"); setInput(tr("اكتب لي بصياغة احترافية: ", "Write this professionally: ")); }}><span className="prompt-icon cyan"><Pencil size={17} aria-hidden="true" /></span><b>{tr("اكتب باحتراف", "Write professionally")}</b><small>{tr("رسائل ونصوص أوضح", "Clearer messages and content")}</small><i><ArrowUpRight size={14} aria-hidden="true" /></i></button>
               </div>
             </section>
           ) : (

@@ -99,7 +99,8 @@ test("ships the product experience instead of starter artifacts", async () => {
   assert.match(page, /renameConversation/);
   assert.match(page, /deleteConversation/);
   assert.match(page, /new AbortController\(\)/);
-  assert.match(page, /api\.open-meteo\.com/);
+  assert.match(page, /اكتب باحتراف/);
+  assert.doesNotMatch(page, /api\.open-meteo\.com/);
   assert.match(page, /accept="\.txt,\.md,\.csv,\.json"/);
   assert.match(page, /removeItem\("sera_auth_token"\)/);
   assert.match(config, /type ChatMode = "fast" \| "think" \| "code"/);

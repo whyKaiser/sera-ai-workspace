@@ -26,7 +26,7 @@ ChatGPT accounts or the OpenAI API.
 - Secure password rotation and revocable server-side sessions
 - Host-only `HttpOnly` session cookies behind a same-origin API gateway
 - Daily usage quotas and burst protection
-- Live weather lookup
+- Professional writing starter for messages and content
 - Small text, Markdown, CSV, and JSON file context
 - Optional R2-backed storage for signed-in file attachments
 - Model latency, retry, fallback, and error metrics in the admin dashboard
