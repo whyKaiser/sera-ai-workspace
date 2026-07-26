@@ -7,7 +7,6 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers%20AI-F38020?logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
 [![PWA](https://img.shields.io/badge/PWA-iOS%20%7C%20Android-5A0FC8?logo=pwa&logoColor=white)](https://web.dev/explore/progressive-web-apps)
-[![CI](https://github.com/whyKaiser/sera-ai-workspace/actions/workflows/ci.yml/badge.svg)](https://github.com/whyKaiser/sera-ai-workspace/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 [تجربة سيرا](https://our-ai-app.songokualshareef.workers.dev/) · [نسخة Sites](https://nabd-ai-chat.kaiser-12k.chatgpt.site) · [حالة API](https://our-ai-core.songokualshareef.workers.dev/health)
