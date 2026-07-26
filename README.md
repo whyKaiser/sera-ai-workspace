@@ -1,85 +1,124 @@
-# SERA AI
+<div align="center">
 
-SERA is an independent bilingual AI workspace deployed on Cloudflare. It uses
-Cloudflare Workers AI for inference, Workers for the application and API, and
-D1 for accounts, sessions, conversations, messages, quotas, and administration.
+# سيرا — SERA
 
-## Live services
+**مساحة ذكاء اصطناعي عربية/إنجليزية للتفكير والكتابة والبرمجة — مبنية بالكامل على Cloudflare**
 
-- App: <https://our-ai-app.songokualshareef.workers.dev>
-- API health: <https://our-ai-core.songokualshareef.workers.dev/health>
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers%20AI-F38020?logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
+[![PWA](https://img.shields.io/badge/PWA-iOS%20%7C%20Android-5A0FC8?logo=pwa&logoColor=white)](https://web.dev/explore/progressive-web-apps)
+[![CI](https://github.com/whyKaiser/sera-ai-workspace/actions/workflows/ci.yml/badge.svg)](https://github.com/whyKaiser/sera-ai-workspace/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-The product does not require the owner's laptop to stay online and does not use
-ChatGPT accounts or the OpenAI API.
+[تجربة سيرا](https://our-ai-app.songokualshareef.workers.dev/) · [نسخة Sites](https://nabd-ai-chat.kaiser-12k.chatgpt.site) · [حالة API](https://our-ai-core.songokualshareef.workers.dev/health)
 
-## Product capabilities
+</div>
 
-- Arabic and English interface with RTL/LTR support
-- Guest access plus approved member accounts
-- Administrator approval, blocking, deletion, and usage overview
-- Saved conversation history with rename, delete, and safe regeneration
-- Full-text search across conversation titles and saved messages
-- One-click Markdown export for the active conversation
-- Expiring, revocable read-only conversation sharing
-- True token-by-token SSE responses with stop support
-- Automatic model retry and configurable model fallback
-- Secure password rotation and revocable server-side sessions
-- Host-only `HttpOnly` session cookies behind a same-origin API gateway
-- Daily usage quotas and burst protection
-- Professional writing starter for messages and content
-- Small text, Markdown, CSV, and JSON file context
-- Optional R2-backed storage for signed-in file attachments
-- Model latency, retry, fallback, and error metrics in the admin dashboard
-- Installable PWA with an offline fallback
-- Responsive dark and light themes
+---
 
-## Local development
+## الفكرة
 
-Requires Node.js 22.13 or newer.
+سيرا مساعد ذكاء اصطناعي ثنائي اللغة يعمل كتطبيق ويب مستقل. يجمع المحادثات المتدفقة، الحسابات المعتمدة، إدارة المستخدمين، حفظ السجل، مشاركة المحادثات، وأنماط عمل متخصصة داخل تجربة عربية سريعة ومتجاوبة.
+
+المشروع لا يعتمد على حساب ChatGPT أو OpenAI API. الاستدلال يتم عبر Cloudflare Workers AI باستخدام نموذج `@cf/qwen/qwen3-30b-a3b-fp8`.
+
+## المزايا
+
+- واجهة عربية/إنجليزية مع دعم كامل لـ RTL وLTR.
+- وضع زائر وحدود استخدام يومية.
+- تسجيل حسابات مع انتظار موافقة المدير.
+- جلسات آمنة عبر Cookie من نوع `HttpOnly` و`SameSite=Lax`.
+- حفظ المحادثات، البحث داخلها، إعادة التسمية والحذف.
+- بث الردود لحظيًا عبر SSE مع الإيقاف وإعادة المحاولة.
+- أنماط `fast` و`think` و`code`.
+- مشاركة محادثة برابط مؤقت قابل للإلغاء.
+- تصدير المحادثة بصيغة Markdown.
+- رفع ملفات TXT وMarkdown وCSV وJSON كسياق محلي.
+- لوحة إدارة للمستخدمين والاستخدام وأداء النموذج.
+- ثيم داكن وفاتح وتجربة جوال متجاوبة.
+- تطبيق PWA قابل للتثبيت على iPhone وAndroid.
+- شاشة Offline، تحديثات تلقائية، وإشعار عند اكتمال الرد بالخلفية.
+- تنظيف يومي تلقائي للجلسات والروابط والسجلات المنتهية.
+
+## البنية
+
+```text
+SERA
+├── app/                واجهة React / vinext ومكونات المنتج
+├── worker/             بوابة API من نفس النطاق وإدارة Cookie
+├── ai-worker/          المصادقة والمحادثات وWorkers AI وD1
+├── public/             Manifest وService Worker وأيقونات PWA
+├── migrations/         ترقيات قاعدة Cloudflare D1
+├── db/                 تعريف مخطط البيانات
+└── tests/              اختبارات الواجهة والعقود والأمان والبث
+```
+
+## التقنية
+
+React 19، TypeScript، vinext، Vite، Cloudflare Workers، Workers AI، D1، SSE، PWA وCSS مخصص.
+
+## التشغيل محليًا
+
+المتطلبات: Node.js `22.13` أو أحدث.
 
 ```bash
-npm install
+git clone https://github.com/whyKaiser/sera-ai-workspace.git
+cd sera-ai-workspace
+npm ci
 npm run dev
 ```
 
-## Quality checks
+ثم افتح `http://localhost:3000`.
+
+## الفحص
 
 ```bash
-npm test
 npm run typecheck
 npm run lint
+npm test
 npm run test:live
 ```
 
-`npm run test:live` is non-destructive. It validates the public API contract
-without invoking the model, consuming the guest allowance, or creating records.
+`npm run test:live` فحص غير هدّام للعقد المنشور. لا يستدعي النموذج، ولا يستهلك رصيد الزائر، ولا ينشئ حسابات أو محادثات.
 
-## Deployment layout
+## النشر على Cloudflare
 
-- `app/`, `public/`, and `worker/`: web interface and PWA worker
-- `app/sera-config.ts`, `app/sera-api.ts`, and focused UI components: shared client contracts and reusable interface modules
-- `worker/`: same-origin security gateway and installable web application
-- `ai-worker/`: independent streaming AI, authentication, conversations, and admin API with separated HTTP, cryptography, and stream protocol modules
-- `db/schema.ts` and `migrations/`: additive D1 schema for shares, files, and model events
-- `tests/`: rendered application and live API contract checks
-- `wrangler.app.jsonc`: application Worker configuration
-- `ai-worker/wrangler.jsonc`: API Worker and D1/AI bindings
+إعدادات التطبيق موجودة في `wrangler.app.jsonc`، وإعدادات API في `ai-worker/wrangler.jsonc`.
 
-Cloudflare API tokens are intentionally excluded from the repository. Never
-commit deployment tokens or account credentials.
+```bash
+# ترقية D1 عند الحاجة
+npx wrangler d1 migrations apply our-ai-db --remote --config ai-worker/wrangler.jsonc
 
-Before deploying phase three, review and apply `migrations/0002_phase_three.sql`.
-The default free-only configuration keeps R2 uploads disabled and analyzes small
-text files in the browser. R2 requires both a `FILES` binding and
-`ENABLE_R2_UPLOADS=true`, so it cannot begin storing billable data accidentally.
-`AI_MODEL_PRIMARY` and `AI_MODEL_FALLBACK` are optional.
+# نشر API
+npx wrangler deploy --config ai-worker/wrangler.jsonc
 
-The API also enforces a conservative global limit of 20 AI requests per UTC day.
-This is designed for the Workers Free plan: once reached, SERA pauses AI replies
-until the next reset instead of attempting paid overage.
+# بناء ونشر التطبيق
+npm run build
+npx wrangler deploy --config wrangler.app.jsonc
+```
 
-The API runs one free scheduled cleanup each day. It removes expired sessions
-and shares, old rate-limit windows, usage counters older than 35 days, and
-system events older than 30 days. D1 Time Travel supplies automatic recovery
-for the retention period included with the Cloudflare Free plan, so SERA does
-not create a paid R2 backup bucket or any billable backup service.
+يجب تسجيل الدخول إلى Wrangler محليًا أو توفير رمز Cloudflare عبر بيئة آمنة. لا يحتوي المستودع على رموز نشر أو كلمات مرور.
+
+## الخطة المجانية
+
+- التخزين الاختياري في R2 معطّل افتراضيًا.
+- تفعيل R2 يتطلب `FILES` و`ENABLE_R2_UPLOADS=true`.
+- حد عالمي محافظ: 20 طلب AI يوميًا بتوقيت UTC.
+- عند انتهاء الرصيد يتوقف الاستدلال حتى اليوم التالي بدل إنشاء تكلفة.
+- تنظيف مجدول يوميًا للبيانات التشغيلية القديمة.
+- استعادة D1 تعتمد على Time Travel ضمن مدة الاحتفاظ المتاحة للخطة.
+
+## الأمان
+
+- كلمات المرور مشتقة عبر PBKDF2 ولا تُحفظ كنص.
+- الجلسات محفوظة في D1 كـ hashes قابلة للإلغاء.
+- Cookie الجلسة لا يصل إليه JavaScript.
+- حماية CORS وCSP وHSTS وحدود معدل الاستخدام.
+- الروابط المشتركة تستخدم رموزًا عشوائية مخزنة كـ hashes وتنتهي تلقائيًا.
+- الأسرار وملفات البيئة مستبعدة من Git.
+
+للإبلاغ عن مشكلة أمنية، استخدم [GitHub Security Advisories](https://github.com/whyKaiser/sera-ai-workspace/security/advisories/new) بدل فتح Issue عام.
+
+## الرخصة
+
+MIT
