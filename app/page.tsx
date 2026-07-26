@@ -32,6 +32,7 @@ import {
   Search,
   Share2,
   Shield,
+  Smartphone,
   Sparkles,
   Square,
   Sun,
@@ -44,6 +45,7 @@ import { AdminDashboard } from "./admin-dashboard";
 import { AuthModal } from "./auth-modal";
 import { downloadConversation } from "./conversation-export";
 import { ModeIcon, ModePicker } from "./mode-picker";
+import { PwaExperience } from "./pwa-experience";
 import { ApiError, apiRequest } from "./sera-api";
 import {
   API_BASE,
@@ -753,6 +755,7 @@ export default function Home() {
       setMessages((current) => current.map((message) => message.id === assistantId
         ? { ...message, state: result.incomplete ? "incomplete" : "complete" }
         : message));
+      window.dispatchEvent(new Event("sera:assistant-complete"));
       if (typeof result.remaining === "number") updateRemaining(result.remaining);
       if (result.conversationId && result.conversationId !== activeConversation) {
         const serverConversationId = result.conversationId;
@@ -1050,6 +1053,10 @@ export default function Home() {
               <span><Shield size={15} aria-hidden="true" /></span><b>{tr("لوحة الإدارة", "Admin dashboard")}</b><small>{Number(adminStats?.users.pending || 0) || "ADMIN"}</small>
             </button>
           )}
+          <button className="utility-row" onClick={() => {
+            setSidebarOpen(false);
+            window.dispatchEvent(new Event("sera:pwa-open"));
+          }}><span><Smartphone size={15} aria-hidden="true" /></span><b>{tr("تطبيق سيرا", "SERA app")}</b><small>PWA</small></button>
           <button className="utility-row" onClick={() => fileRef.current?.click()}><span><FileText size={15} aria-hidden="true" /></span><b>{tr("إضافة ملف نصي", "Add text file")}</b><small>TXT</small></button>
           <input ref={fileRef} className="sr-only" type="file" accept=".txt,.md,.csv,.json" onChange={(event) => void attachTextFile(event.target.files?.[0])} />
           {user ? (
@@ -1224,6 +1231,7 @@ export default function Home() {
       )}
 
       {toast && <div className="toast" role="status" aria-live="polite"><span>✓</span>{toast}</div>}
+      <PwaExperience ar={ar} />
     </main>
   );
 }

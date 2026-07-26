@@ -15,6 +15,29 @@ export function PwaRegister() {
           updateViaCache: "none",
         });
 
+        const announceUpdate = () => {
+          if (registration.waiting && navigator.serviceWorker.controller) {
+            window.dispatchEvent(new Event("sera:pwa-update"));
+          }
+        };
+        announceUpdate();
+
+        const handleUpdateFound = () => {
+          const installing = registration.installing;
+          installing?.addEventListener("statechange", () => {
+            if (installing.state === "installed") announceUpdate();
+          });
+        };
+        registration.addEventListener("updatefound", handleUpdateFound);
+
+        let reloading = false;
+        const handleControllerChange = () => {
+          if (reloading) return;
+          reloading = true;
+          window.location.reload();
+        };
+        navigator.serviceWorker.addEventListener("controllerchange", handleControllerChange);
+
         const checkForUpdate = () => {
           if (document.visibilityState === "visible") {
             void registration.update();
@@ -22,7 +45,11 @@ export function PwaRegister() {
         };
 
         document.addEventListener("visibilitychange", checkForUpdate);
-        return () => document.removeEventListener("visibilitychange", checkForUpdate);
+        return () => {
+          document.removeEventListener("visibilitychange", checkForUpdate);
+          registration.removeEventListener("updatefound", handleUpdateFound);
+          navigator.serviceWorker.removeEventListener("controllerchange", handleControllerChange);
+        };
       } catch {
         // PWA support is progressive; the site remains usable if registration fails.
         return undefined;

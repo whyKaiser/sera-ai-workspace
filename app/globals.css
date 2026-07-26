@@ -3005,6 +3005,350 @@ html[data-theme="light"] .code-block {
   }
 }
 
+.pwa-install-banner,
+.pwa-update-banner {
+  position: fixed;
+  z-index: 140;
+  inset-block-start: calc(82px + env(safe-area-inset-top, 0px));
+  inset-inline-end: 18px;
+  width: min(390px, calc(100vw - 36px));
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 17px;
+  background: color-mix(in srgb, var(--surface-strong) 94%, transparent);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(18px);
+  animation: message-in 220ms ease both;
+}
+
+.pwa-install-banner {
+  grid-template-columns: 38px minmax(0, 1fr) auto 30px;
+}
+
+.pwa-app-mark {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255,255,255,.18);
+  border-radius: 12px;
+  background: linear-gradient(145deg, #706ef1 8%, #8d73d8 48%, #499eaa 100%);
+  color: #fff;
+  font-weight: 800;
+}
+
+.pwa-install-banner > span:nth-child(2),
+.pwa-update-banner > span {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pwa-install-banner b,
+.pwa-update-banner b {
+  font-size: 11px;
+  font-weight: 680;
+}
+
+.pwa-install-banner small,
+.pwa-update-banner small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pwa-primary,
+.pwa-update-banner button,
+.pwa-install-main {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 13px;
+  border-radius: 10px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.pwa-dismiss,
+.pwa-modal-close {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.pwa-dismiss:hover,
+.pwa-modal-close:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.pwa-update-banner {
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+}
+
+.pwa-update-banner > svg {
+  margin-inline: auto;
+  color: var(--accent-strong);
+}
+
+.pwa-modal-layer {
+  position: fixed;
+  z-index: 180;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(5, 6, 10, .7);
+  backdrop-filter: blur(8px);
+  animation: fade-in 180ms ease both;
+}
+
+.pwa-modal {
+  position: relative;
+  width: min(480px, 100%);
+  max-height: min(760px, calc(100dvh - 36px));
+  padding: 32px;
+  overflow-y: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 25px;
+  background:
+    radial-gradient(circle at 50% 0, color-mix(in srgb, var(--accent) 16%, transparent), transparent 16rem),
+    var(--surface);
+  box-shadow: var(--shadow);
+  text-align: center;
+  animation: modal-in 240ms cubic-bezier(.2,.8,.2,1) both;
+}
+
+.pwa-modal-close {
+  position: absolute;
+  inset-block-start: 15px;
+  inset-inline-end: 15px;
+}
+
+.pwa-modal-icon {
+  width: 58px;
+  height: 58px;
+  display: grid;
+  place-items: center;
+  margin: 0 auto 14px;
+  border: 1px solid color-mix(in srgb, var(--accent-strong) 28%, var(--line));
+  border-radius: 19px;
+  background: color-mix(in srgb, var(--accent) 13%, var(--surface-strong));
+  color: var(--accent-strong);
+}
+
+.pwa-kicker {
+  margin: 0 0 7px;
+  color: var(--accent-strong);
+  font-size: 9px;
+  font-weight: 750;
+  letter-spacing: .13em;
+}
+
+.pwa-modal h2 {
+  margin: 0;
+  font-size: 23px;
+  font-weight: 760;
+  letter-spacing: -.035em;
+}
+
+[dir="rtl"] .pwa-modal h2 {
+  letter-spacing: normal;
+}
+
+.pwa-description {
+  max-width: 360px;
+  margin: 10px auto 18px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.8;
+}
+
+.pwa-install-main {
+  width: 100%;
+  min-height: 46px;
+  margin-bottom: 16px;
+  border-radius: 13px;
+}
+
+.pwa-steps {
+  display: grid;
+  gap: 8px;
+  margin: 18px 0;
+  padding: 0;
+  list-style: none;
+  text-align: start;
+}
+
+.pwa-steps li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-strong);
+}
+
+.pwa-steps li > span {
+  width: 27px;
+  height: 27px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 27px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--accent-strong);
+  font-size: 10px;
+  font-weight: 750;
+}
+
+.pwa-steps p {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.pwa-feature-list {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 14px;
+  margin: 16px 0;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.pwa-feature-list span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pwa-feature-list svg {
+  color: var(--success);
+}
+
+.pwa-notifications {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  margin-top: 17px;
+  padding: 11px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-strong);
+  text-align: start;
+}
+
+.pwa-notifications > span {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: var(--accent-strong);
+}
+
+.pwa-notifications > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pwa-notifications b {
+  font-size: 10px;
+}
+
+.pwa-notifications small {
+  color: var(--muted);
+  font-size: 8px;
+  line-height: 1.5;
+}
+
+.pwa-notifications button {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text-soft);
+  font-size: 9px;
+  font-weight: 650;
+}
+
+.pwa-notifications button:disabled {
+  color: var(--success);
+  cursor: default;
+  opacity: 1;
+}
+
+.pwa-notice {
+  margin: 12px 0 0;
+  color: var(--accent-strong);
+  font-size: 9px;
+  line-height: 1.6;
+}
+
+@media (max-width: 620px) {
+  .pwa-install-banner,
+  .pwa-update-banner {
+    inset-block-start: calc(68px + env(safe-area-inset-top, 0px));
+    inset-inline: 10px;
+    width: auto;
+  }
+
+  .pwa-install-banner {
+    grid-template-columns: 36px minmax(0, 1fr) auto 28px;
+    gap: 8px;
+  }
+
+  .pwa-app-mark {
+    width: 36px;
+    height: 36px;
+  }
+
+  .pwa-modal-layer {
+    align-items: end;
+    padding: 0;
+  }
+
+  .pwa-modal {
+    width: 100%;
+    max-height: calc(100dvh - env(safe-area-inset-top, 0px));
+    padding: 28px 18px calc(20px + env(safe-area-inset-bottom, 0px));
+    border-width: 1px 0 0;
+    border-radius: 25px 25px 0 0;
+  }
+
+  .pwa-modal h2 {
+    font-size: 21px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
