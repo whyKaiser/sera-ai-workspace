@@ -68,8 +68,15 @@ test("adds security headers to rendered responses", async () => {
 });
 
 test("ships the product experience instead of starter artifacts", async () => {
-  const [page, layout, css, markdown, packageJson, manifest, serviceWorker, publicHeaders, workerSource] = await Promise.all([
+  const [page, apiClient, config, authModal, adminDashboard, modePicker, conversationExport, sharedConversation, layout, css, markdown, packageJson, manifest, serviceWorker, publicHeaders, workerSource, coreWorkerSource] = await Promise.all([
     readFile(new URL("app/page.tsx", root), "utf8"),
+    readFile(new URL("app/sera-api.ts", root), "utf8"),
+    readFile(new URL("app/sera-config.ts", root), "utf8"),
+    readFile(new URL("app/auth-modal.tsx", root), "utf8"),
+    readFile(new URL("app/admin-dashboard.tsx", root), "utf8"),
+    readFile(new URL("app/mode-picker.tsx", root), "utf8"),
+    readFile(new URL("app/conversation-export.ts", root), "utf8"),
+    readFile(new URL("app/shared/shared-conversation.tsx", root), "utf8"),
     readFile(new URL("app/layout.tsx", root), "utf8"),
     readFile(new URL("app/globals.css", root), "utf8"),
     readFile(new URL("app/assistant-markdown.tsx", root), "utf8"),
@@ -78,28 +85,39 @@ test("ships the product experience instead of starter artifacts", async () => {
     readFile(new URL("public/sw.js", root), "utf8"),
     readFile(new URL("public/_headers", root), "utf8"),
     readFile(new URL("worker/index.ts", root), "utf8"),
+    readFile(new URL("ai-worker/src/index.js", root), "utf8"),
   ]);
 
-  assert.match(page, /name:\s*"SERA"/);
+  assert.match(config, /name:\s*"SERA"/);
   assert.match(page, /request\("\/auth\/login"/);
   assert.match(page, /request\("\/auth\/register"/);
   assert.match(page, /request\("\/chat"/);
   assert.match(page, /request\("\/conversations"/);
-  assert.match(page, /API_BASE\s*=\s*"\/api"/);
+  assert.match(config, /API_BASE\s*=\s*"\/api"/);
   assert.match(page, /\/chat\/stream/);
-  assert.match(page, /credentials:\s*"same-origin"/);
+  assert.match(apiClient, /credentials:\s*"same-origin"/);
   assert.match(page, /renameConversation/);
   assert.match(page, /deleteConversation/);
   assert.match(page, /new AbortController\(\)/);
   assert.match(page, /api\.open-meteo\.com/);
   assert.match(page, /accept="\.txt,\.md,\.csv,\.json"/);
   assert.match(page, /removeItem\("sera_auth_token"\)/);
-  assert.match(page, /type ChatMode = "fast" \| "think" \| "code"/);
+  assert.match(config, /type ChatMode = "fast" \| "think" \| "code"/);
   assert.match(page, /<AssistantMarkdown/);
   assert.match(page, /generationRef/);
-  assert.match(page, /class StreamIncompleteError/);
+  assert.match(config, /class StreamIncompleteError/);
   assert.match(page, /if \(!receivedDone\)/);
   assert.match(page, /continueResponse/);
+  assert.match(page, /exportCurrentConversation/);
+  assert.match(authModal, /role="dialog"/);
+  assert.match(adminDashboard, /role="tablist"/);
+  assert.match(modePicker, /menuitemradio/);
+  assert.match(conversationExport, /text\/markdown/);
+  assert.match(page, /shareCurrentConversation/);
+  assert.match(sharedConversation, /محادثة مشتركة للقراءة فقط/);
+  assert.match(coreWorkerSource, /handlePublicShare/);
+  assert.match(coreWorkerSource, /runModelWithFallback/);
+  assert.match(coreWorkerSource, /handleFiles/);
   assert.doesNotMatch(page, /(?:getItem|setItem)\("sera_auth_token"\)|Bearer\s+\$\{token\}/);
 
   assert.match(layout, /manifest:\s*"\/manifest\.webmanifest"/);

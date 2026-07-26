@@ -34,7 +34,10 @@ class Statement {
       this.db.rateWindowStarts.push(this.values[1]);
       return { request_count: 1 };
     }
-    if (this.sql.includes("INSERT INTO usage_counters")) return { message_count: 1 };
+    if (this.sql.includes("INSERT INTO usage_counters")) {
+      if (this.values[0] === "system" && this.db.denyGlobal) return null;
+      return { message_count: 1 };
+    }
     if (this.sql.includes("FROM conversations WHERE id")) {
       return { id: CONVERSATION_ID, user_id: "user-1", title: "Saved" };
     }
@@ -68,6 +71,7 @@ class FakeDb {
     this.refunds = 0;
     this.rateWindowStarts = [];
     this.cleanupCutoffs = [];
+    this.denyGlobal = false;
   }
 
   prepare(sql) {
@@ -256,7 +260,7 @@ test("a stream that closes after a delta without a terminal marker is rejected a
   assert.match(events, /event: error/);
   assert.match(events, /"code":"STREAM_INCOMPLETE"/);
   assert.doesNotMatch(events, /event: done/);
-  assert.equal(db.refunds, 1);
+  assert.equal(db.refunds, 2);
   assert.equal(db.writeBatches.some((batch) => batch.some((statement) => statement.sql.includes("INSERT INTO messages"))), false);
 });
 
@@ -271,6 +275,22 @@ test("a stream failure refunds the reservation and reports corrected remaining",
   const events = await response.text();
   assert.match(events, /event: error/);
   assert.match(events, /"remaining":5,"limit":5/);
+  assert.equal(db.refunds, 2);
+});
+
+test("the global free-tier guard stops before invoking the model", async () => {
+  const db = new FakeDb();
+  db.denyGlobal = true;
+  let invoked = false;
+  const response = await worker.fetch(request("/chat", { message: "Do not charge" }, false), {
+    DB: db,
+    AI: { run: async () => { invoked = true; return { response: "no" }; } },
+  });
+  const payload = await response.json();
+
+  assert.equal(response.status, 429);
+  assert.equal(payload.code, "FREE_TIER_DAILY_LIMIT");
+  assert.equal(invoked, false);
   assert.equal(db.refunds, 1);
 });
 

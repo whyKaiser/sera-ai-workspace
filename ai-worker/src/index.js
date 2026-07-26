@@ -1,7 +1,32 @@
+import {
+  encodeSseEvent,
+  likelyIncompleteReply,
+  outputTokenCount,
+  parseUpstreamSse,
+  streamedMetadata,
+  streamedText,
+} from "./chat-protocol.js";
+import { constantTimeEqual, hash, passwordHash, randomToken } from "./auth-crypto.js";
+import {
+  HttpError,
+  boundedInteger,
+  errorResponse,
+  json,
+  readJson,
+  securityHeaders,
+} from "./http.js";
+import { recordModelEvent, runModelWithFallback } from "./model-runtime.js";
+import { handleConversationShare, handlePublicShare } from "./shares.js";
+import { handleFiles } from "./files.js";
+
+export { likelyIncompleteReply, parseUpstreamSse, streamedText } from "./chat-protocol.js";
+export { boundedInteger } from "./http.js";
+
 const MODEL = "@cf/qwen/qwen3-30b-a3b-fp8";
 const GUEST_DAILY_LIMIT = 5;
 const USER_DAILY_LIMIT = 40;
 const ADMIN_DAILY_LIMIT = 200;
+const FREE_TIER_GLOBAL_DAILY_LIMIT = 20;
 const MAX_MESSAGE_CHARS = 6000;
 const SESSION_DAYS = 30;
 const RATE_RETENTION_MS = 2 * 24 * 60 * 60 * 1000;
@@ -47,106 +72,6 @@ function modelUserMessage(message, mode) {
   return `${message}\n\n${mode.id === "fast" ? "/no_think" : "/think"}`;
 }
 
-function securityHeaders(origin = "") {
-  const headers = {
-    "access-control-allow-methods": "GET, POST, PATCH, DELETE, OPTIONS",
-    "access-control-allow-headers": "authorization, content-type",
-    "access-control-expose-headers": "x-conversation-id, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset, x-request-id",
-    "access-control-max-age": "86400",
-    "cache-control": "no-store",
-    "referrer-policy": "no-referrer",
-    "strict-transport-security": "max-age=31536000; includeSubDomains",
-    "x-content-type-options": "nosniff",
-    "x-frame-options": "DENY",
-    "vary": "Origin",
-  };
-  if (origin) headers["access-control-allow-origin"] = origin;
-  return headers;
-}
-
-function json(data, status, headers, requestId) {
-  return Response.json(data, {
-    status,
-    headers: {
-      ...headers,
-      "content-type": "application/json; charset=utf-8",
-      "x-request-id": requestId,
-    },
-  });
-}
-
-function errorResponse(message, code, status, headers, requestId, extra = {}) {
-  return json({ error: message, code, ...extra }, status, headers, requestId);
-}
-
-async function readJson(request, maxBytes = 32_000) {
-  const contentType = request.headers.get("content-type") || "";
-  if (!contentType.toLowerCase().includes("application/json")) {
-    throw new HttpError(415, "CONTENT_TYPE_REQUIRED", "Content-Type must be application/json");
-  }
-  const declared = Number(request.headers.get("content-length") || 0);
-  if (declared > maxBytes) throw new HttpError(413, "PAYLOAD_TOO_LARGE", "Request body is too large");
-  const raw = await request.text();
-  if (new TextEncoder().encode(raw).byteLength > maxBytes) {
-    throw new HttpError(413, "PAYLOAD_TOO_LARGE", "Request body is too large");
-  }
-  try {
-    const value = JSON.parse(raw);
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("object required");
-    return value;
-  } catch {
-    throw new HttpError(400, "INVALID_JSON", "Invalid JSON body");
-  }
-}
-
-class HttpError extends Error {
-  constructor(status, code, message, extra = {}) {
-    super(message);
-    this.status = status;
-    this.code = code;
-    this.extra = extra;
-  }
-}
-
-function bytesToHex(bytes) {
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-async function hash(value) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return bytesToHex(new Uint8Array(digest));
-}
-
-function randomToken(byteLength = 32) {
-  const bytes = crypto.getRandomValues(new Uint8Array(byteLength));
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
-async function passwordHash(password, salt, iterations = 100_000) {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(password),
-    "PBKDF2",
-    false,
-    ["deriveBits"],
-  );
-  const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", salt: new TextEncoder().encode(salt), iterations, hash: "SHA-256" },
-    key,
-    256,
-  );
-  return bytesToHex(new Uint8Array(bits));
-}
-
-function constantTimeEqual(left, right) {
-  if (typeof left !== "string" || typeof right !== "string" || left.length !== right.length) return false;
-  let different = 0;
-  for (let index = 0; index < left.length; index += 1) different |= left.charCodeAt(index) ^ right.charCodeAt(index);
-  return different === 0;
-}
-
 async function initDb(db) {
   if (!schemaPromise) {
     schemaPromise = db.batch([
@@ -156,11 +81,19 @@ async function initDb(db) {
       db.prepare("CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)"),
       db.prepare("CREATE TABLE IF NOT EXISTS usage_counters (subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, usage_date TEXT NOT NULL, message_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(subject_type, subject_id, usage_date))"),
       db.prepare("CREATE TABLE IF NOT EXISTS rate_windows (rate_key TEXT NOT NULL, window_start INTEGER NOT NULL, request_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(rate_key, window_start))"),
+      db.prepare("CREATE TABLE IF NOT EXISTS conversation_shares (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, user_id TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT)"),
+      db.prepare("CREATE TABLE IF NOT EXISTS system_events (id TEXT PRIMARY KEY, event_type TEXT NOT NULL, user_id TEXT, conversation_id TEXT, mode TEXT, model TEXT, duration_ms INTEGER NOT NULL DEFAULT 0, success INTEGER NOT NULL DEFAULT 0, retry_used INTEGER NOT NULL DEFAULT 0, fallback_used INTEGER NOT NULL DEFAULT 0, error_code TEXT, created_at TEXT NOT NULL)"),
+      db.prepare("CREATE TABLE IF NOT EXISTS file_uploads (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, conversation_id TEXT, r2_key TEXT UNIQUE NOT NULL, filename TEXT NOT NULL, content_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, created_at TEXT NOT NULL)"),
       db.prepare("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)"),
       db.prepare("CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at)"),
       db.prepare("CREATE INDEX IF NOT EXISTS idx_conversations_user_updated ON conversations(user_id, updated_at DESC)"),
       db.prepare("CREATE INDEX IF NOT EXISTS idx_messages_conversation_created ON messages(conversation_id, created_at)"),
       db.prepare("CREATE INDEX IF NOT EXISTS idx_users_status_created ON users(status, created_at DESC)"),
+      db.prepare("CREATE INDEX IF NOT EXISTS idx_shares_token ON conversation_shares(token_hash)"),
+      db.prepare("CREATE INDEX IF NOT EXISTS idx_shares_conversation ON conversation_shares(conversation_id, revoked_at)"),
+      db.prepare("CREATE INDEX IF NOT EXISTS idx_events_created ON system_events(created_at DESC)"),
+      db.prepare("CREATE INDEX IF NOT EXISTS idx_files_user_created ON file_uploads(user_id, created_at DESC)"),
+      db.prepare("CREATE INDEX IF NOT EXISTS idx_files_conversation ON file_uploads(conversation_id, created_at)"),
     ]).catch((error) => {
       schemaPromise = undefined;
       throw error;
@@ -239,6 +172,15 @@ async function reserveDailyUsage(db, type, subjectId, limit) {
 async function refundDailyUsage(db, type, subjectId, date) {
   await db.prepare("UPDATE usage_counters SET message_count = MAX(0, message_count - 1) WHERE subject_type = ? AND subject_id = ? AND usage_date = ?")
     .bind(type, subjectId, date).run();
+}
+
+async function refundChatReservations(db, subjectType, subjectId, date) {
+  const results = await Promise.allSettled([
+    refundDailyUsage(db, subjectType, subjectId, date),
+    refundDailyUsage(db, "system", "workers-ai-free", date),
+  ]);
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 function validateEmail(value) {
@@ -443,14 +385,20 @@ async function handleConversations(request, env, url, headers, requestId) {
   if (url.pathname === "/conversations") {
     const user = await requireUser(request, env.DB);
     if (request.method === "GET") {
-      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 50)));
+      const limit = boundedInteger(url.searchParams.get("limit"), 50, 1, 100);
+      const query = String(url.searchParams.get("q") || "").trim().slice(0, 100);
+      const likeQuery = `%${query}%`;
       const rows = await env.DB.prepare(`
         SELECT c.id, c.title, c.created_at, c.updated_at,
           COUNT(m.id) AS message_count,
           COALESCE((SELECT content FROM messages lm WHERE lm.conversation_id = c.id ORDER BY lm.created_at DESC LIMIT 1), '') AS preview
         FROM conversations c LEFT JOIN messages m ON m.conversation_id = c.id
-        WHERE c.user_id = ? GROUP BY c.id ORDER BY c.updated_at DESC LIMIT ?
-      `).bind(user.id, limit).all();
+        WHERE c.user_id = ?
+          AND (? = '' OR c.title LIKE ? OR EXISTS (
+            SELECT 1 FROM messages sm WHERE sm.conversation_id = c.id AND sm.content LIKE ?
+          ))
+        GROUP BY c.id ORDER BY c.updated_at DESC LIMIT ?
+      `).bind(user.id, query, likeQuery, likeQuery, limit).all();
       return json({ conversations: rows.results || [] }, 200, headers, requestId);
     }
     if (request.method === "POST") {
@@ -464,12 +412,15 @@ async function handleConversations(request, env, url, headers, requestId) {
     }
   }
 
-  const match = url.pathname.match(/^\/conversations\/([0-9a-f-]{36})(?:\/(messages))?$/i);
+  const match = url.pathname.match(/^\/conversations\/([0-9a-f-]{36})(?:\/(messages|share))?$/i);
   if (!match) return null;
   const user = await requireUser(request, env.DB);
   const conversation = await getOwnedConversation(env.DB, match[1], user.id);
   if (!conversation) throw new HttpError(404, "CONVERSATION_NOT_FOUND", "Conversation not found");
 
+  if (match[2] === "share") {
+    return handleConversationShare(request, env.DB, url, headers, requestId, user, conversation);
+  }
   if (match[2] === "messages" && request.method === "GET") {
     const rows = await env.DB.prepare("SELECT id, role, content, created_at FROM messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 300")
       .bind(conversation.id).all();
@@ -491,6 +442,8 @@ async function handleConversations(request, env, url, headers, requestId) {
   }
   if (!match[2] && request.method === "DELETE") {
     await env.DB.batch([
+      env.DB.prepare("DELETE FROM conversation_shares WHERE conversation_id = ?").bind(conversation.id),
+      env.DB.prepare("UPDATE file_uploads SET conversation_id = NULL WHERE conversation_id = ? AND user_id = ?").bind(conversation.id, user.id),
       env.DB.prepare("DELETE FROM messages WHERE conversation_id = ?").bind(conversation.id),
       env.DB.prepare("DELETE FROM conversations WHERE id = ? AND user_id = ?").bind(conversation.id, user.id),
     ]);
@@ -511,6 +464,14 @@ async function handleAdmin(request, env, url, headers, requestId) {
       env.DB.prepare("SELECT COUNT(*) AS total FROM messages"),
       env.DB.prepare("SELECT COALESCE(SUM(message_count), 0) AS total FROM usage_counters WHERE usage_date = ?").bind(today),
       env.DB.prepare("SELECT COUNT(DISTINCT subject_id) AS total FROM usage_counters WHERE usage_date = ? AND subject_type = 'user'").bind(today),
+      env.DB.prepare(`
+        SELECT COUNT(*) AS total,
+          COALESCE(SUM(success = 0), 0) AS errors,
+          COALESCE(SUM(retry_used = 1), 0) AS retries,
+          COALESCE(SUM(fallback_used = 1), 0) AS fallbacks,
+          COALESCE(ROUND(AVG(duration_ms)), 0) AS avg_latency_ms
+        FROM system_events WHERE event_type = 'model_request' AND created_at >= ?
+      `).bind(`${today}T00:00:00.000Z`),
     ]);
     const first = (index) => results[index]?.results?.[0] || {};
     return json({
@@ -519,13 +480,19 @@ async function handleAdmin(request, env, url, headers, requestId) {
       messages: Number(first(2).total || 0),
       requestsToday: Number(first(3).total || 0),
       activeUsersToday: Number(first(4).total || 0),
+      modelRequestsToday: Number(first(5).total || 0),
+      modelErrorsToday: Number(first(5).errors || 0),
+      modelRetriesToday: Number(first(5).retries || 0),
+      modelFallbacksToday: Number(first(5).fallbacks || 0),
+      averageModelLatencyMs: Number(first(5).avg_latency_ms || 0),
     }, 200, headers, requestId);
   }
 
   if (url.pathname === "/admin/users" && request.method === "GET") {
-    const status = url.searchParams.get("status");
+    const requestedStatus = url.searchParams.get("status");
+    const status = ["pending", "approved", "blocked"].includes(requestedStatus || "") ? requestedStatus : "";
     const query = String(url.searchParams.get("q") || "").trim().slice(0, 100);
-    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 50)));
+    const limit = boundedInteger(url.searchParams.get("limit"), 50, 1, 100);
     const today = new Date().toISOString().slice(0, 10);
     const rows = await env.DB.prepare(`
       SELECT u.id, u.email, u.name, u.status, u.role, u.created_at, COALESCE(uc.message_count, 0) AS messages_today
@@ -553,7 +520,13 @@ async function handleAdmin(request, env, url, headers, requestId) {
     if (targetId === admin.id) throw new HttpError(400, "SELF_ACTION_FORBIDDEN", "You cannot delete your own account");
     const target = await env.DB.prepare("SELECT id FROM users WHERE id = ?").bind(targetId).first();
     if (!target) throw new HttpError(404, "USER_NOT_FOUND", "User not found");
+    if (env.FILES && typeof env.FILES.delete === "function") {
+      const files = await env.DB.prepare("SELECT r2_key FROM file_uploads WHERE user_id = ? LIMIT 500").bind(targetId).all();
+      await Promise.all((files.results || []).map((file) => env.FILES.delete(file.r2_key).catch(() => {})));
+    }
     await env.DB.batch([
+      env.DB.prepare("DELETE FROM conversation_shares WHERE user_id = ?").bind(targetId),
+      env.DB.prepare("DELETE FROM file_uploads WHERE user_id = ?").bind(targetId),
       env.DB.prepare("DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)").bind(targetId),
       env.DB.prepare("DELETE FROM conversations WHERE user_id = ?").bind(targetId),
       env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(targetId),
@@ -563,105 +536,6 @@ async function handleAdmin(request, env, url, headers, requestId) {
     return json({ ok: true }, 200, headers, requestId);
   }
   throw new HttpError(405, "METHOD_NOT_ALLOWED", "Method not allowed");
-}
-
-function encodeSseEvent(encoder, event, data) {
-  return encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-export function streamedText(payload) {
-  if (!payload || typeof payload !== "object") return "";
-  if (typeof payload.response === "string") return payload.response;
-  if (typeof payload.text === "string") return payload.text;
-  if (typeof payload.delta === "string") return payload.delta;
-  if (typeof payload.delta?.content === "string") return payload.delta.content;
-  if (typeof payload.choices?.[0]?.text === "string") return payload.choices[0].text;
-  if (typeof payload.choices?.[0]?.message?.content === "string") return payload.choices[0].message.content;
-  if (typeof payload.choices?.[0]?.delta?.content === "string") return payload.choices[0].delta.content;
-  return "";
-}
-
-function streamedMetadata(payload) {
-  if (!payload || typeof payload !== "object") return { finishReason: "", usage: null };
-  const choice = Array.isArray(payload.choices) ? payload.choices[0] : null;
-  const finishReason = choice?.finish_reason ?? choice?.stop_reason ?? payload.finish_reason ?? payload.stop_reason;
-  const usage = payload.usage && typeof payload.usage === "object" ? payload.usage : null;
-  return {
-    finishReason: typeof finishReason === "string" ? finishReason : "",
-    usage,
-  };
-}
-
-function outputTokenCount(usage) {
-  if (!usage || typeof usage !== "object") return null;
-  const value = usage.completion_tokens ?? usage.output_tokens;
-  return Number.isFinite(Number(value)) ? Number(value) : null;
-}
-
-function lengthLimited(reason) {
-  return ["length", "model_length", "max_tokens", "max_length"].includes(String(reason || "").toLowerCase());
-}
-
-export function likelyIncompleteReply(reply, finishReason = "", usage = null, maxTokens = 0) {
-  if (lengthLimited(finishReason)) return true;
-  const outputTokens = outputTokenCount(usage);
-  if (outputTokens !== null && maxTokens > 0 && outputTokens >= maxTokens) return true;
-  const text = String(reply || "").trim();
-  if (!text) return false;
-  if ((text.match(/```/g) || []).length % 2 === 1) return true;
-  return /(?:^|\s)[\p{Script=Arabic}]$/u.test(text);
-}
-
-function parseUpstreamFrame(frame) {
-  const data = frame
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5).trimStart())
-    .join("\n")
-    .trim();
-  if (!data) return { deltas: [], done: false, finishReason: "", usage: null };
-  if (data === "[DONE]") return { deltas: [], done: true, finishReason: "", usage: null };
-
-  try {
-    const payload = JSON.parse(data);
-    const text = streamedText(payload);
-    const metadata = streamedMetadata(payload);
-    return { deltas: text ? [text] : [], done: false, ...metadata };
-  } catch {
-    return { deltas: [], done: false, finishReason: "", usage: null };
-  }
-}
-
-export function parseUpstreamSse(buffer = "", chunk = "", flush = false) {
-  let source = `${buffer}${chunk}`;
-  const deltas = [];
-  let done = false;
-  let finishReason = "";
-  let usage = null;
-  let boundary = source.search(/\r?\n\r?\n/);
-
-  while (!done && boundary !== -1) {
-    const frame = source.slice(0, boundary);
-    const separator = source.slice(boundary).match(/^\r?\n\r?\n/)?.[0] || "\n\n";
-    source = source.slice(boundary + separator.length);
-    const parsed = parseUpstreamFrame(frame);
-    deltas.push(...parsed.deltas);
-    done = parsed.done;
-    if (parsed.finishReason) finishReason = parsed.finishReason;
-    if (parsed.usage) usage = parsed.usage;
-    boundary = source.search(/\r?\n\r?\n/);
-  }
-
-  if (!done && flush && source.trim()) {
-    const parsed = parseUpstreamFrame(source);
-    deltas.push(...parsed.deltas);
-    done = parsed.done;
-    if (parsed.finishReason) finishReason = parsed.finishReason;
-    if (parsed.usage) usage = parsed.usage;
-    source = "";
-  }
-
-  return { buffer: done ? "" : source, deltas, done, finishReason, usage };
 }
 
 async function persistChatTurn(env, user, conversation, conversationId, message, reply, regeneratedTurn) {
@@ -721,6 +595,14 @@ async function handleChatStream(request, env, headers, requestId, ipHash) {
   const limit = user ? (user.role === "admin" ? ADMIN_DAILY_LIMIT : USER_DAILY_LIMIT) : GUEST_DAILY_LIMIT;
   const quota = await reserveDailyUsage(env.DB, subjectType, subjectId, limit);
   if (!quota.allowed) throw new HttpError(429, "DAILY_LIMIT_REACHED", "Daily message limit reached", { remaining: 0, limit });
+  const globalQuota = await reserveDailyUsage(env.DB, "system", "workers-ai-free", FREE_TIER_GLOBAL_DAILY_LIMIT);
+  if (!globalQuota.allowed) {
+    await refundDailyUsage(env.DB, subjectType, subjectId, quota.date);
+    throw new HttpError(429, "FREE_TIER_DAILY_LIMIT", "The free AI allowance has been reached for today", {
+      remaining: 0,
+      resetAt: `${new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)}T00:00:00.000Z`,
+    });
+  }
 
   let responseStarted = false;
   try {
@@ -751,12 +633,28 @@ async function handleChatStream(request, env, headers, requestId, ipHash) {
     }
 
     const systemPrompt = `${BASE_SYSTEM_PROMPT} ${mode.instruction}`;
-    const modelStream = await env.AI.run(MODEL, {
-      messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: modelUserMessage(message, mode) }],
-      max_tokens: mode.maxTokens,
-      temperature: mode.temperature,
-      stream: true,
-    });
+    const modelStartedAt = Date.now();
+    let modelRun;
+    try {
+      modelRun = await runModelWithFallback(env.AI, env, MODEL, {
+        messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: modelUserMessage(message, mode) }],
+        max_tokens: mode.maxTokens,
+        temperature: mode.temperature,
+        stream: true,
+      });
+    } catch (error) {
+      await recordModelEvent(env.DB, {
+        userId: user?.id,
+        conversationId,
+        mode: mode.id,
+        model: String(env.AI_MODEL_PRIMARY || MODEL),
+        durationMs: Date.now() - modelStartedAt,
+        success: false,
+        errorCode: "MODEL_START_FAILED",
+      });
+      throw error;
+    }
+    const modelStream = modelRun.result;
     const upstream = typeof modelStream?.body?.getReader === "function" ? modelStream.body : modelStream;
     if (!upstream || typeof upstream.getReader !== "function") throw new Error("Model did not return a readable stream");
 
@@ -811,6 +709,16 @@ async function handleChatStream(request, env, headers, requestId, ipHash) {
           const cleanReply = reply.trim();
           const incomplete = likelyIncompleteReply(cleanReply, finishReason, usage, mode.maxTokens);
           const messages = await persistChatTurn(env, user, conversation, conversationId, message, cleanReply, regeneratedTurn);
+          await recordModelEvent(env.DB, {
+            userId: user?.id,
+            conversationId,
+            mode: mode.id,
+            model: modelRun.model,
+            durationMs: Date.now() - modelStartedAt,
+            success: true,
+            retried: modelRun.retried,
+            fallbackUsed: modelRun.fallbackUsed,
+          });
           controller.enqueue(encodeSseEvent(encoder, "done", {
             conversationId,
             messages: user ? messages : null,
@@ -823,10 +731,21 @@ async function handleChatStream(request, env, headers, requestId, ipHash) {
         } catch (error) {
           if (cancelled) return;
           console.error(JSON.stringify({ requestId, message: String(error?.message || error), phase: "chat_stream" }));
+          await recordModelEvent(env.DB, {
+            userId: user?.id,
+            conversationId,
+            mode: mode.id,
+            model: modelRun.model,
+            durationMs: Date.now() - modelStartedAt,
+            success: false,
+            retried: modelRun.retried,
+            fallbackUsed: modelRun.fallbackUsed,
+            errorCode: error instanceof HttpError ? error.code : "STREAM_ERROR",
+          });
           let refunded = false;
           if (!doneSent) {
             try {
-              await refundDailyUsage(env.DB, subjectType, subjectId, quota.date);
+              await refundChatReservations(env.DB, subjectType, subjectId, quota.date);
               refunded = true;
             } catch (refundError) {
               console.error(JSON.stringify({ requestId, message: String(refundError?.message || refundError), phase: "chat_stream_refund" }));
@@ -880,7 +799,7 @@ async function handleChatStream(request, env, headers, requestId, ipHash) {
       },
     });
   } catch (error) {
-    if (!responseStarted) await refundDailyUsage(env.DB, subjectType, subjectId, quota.date);
+    if (!responseStarted) await refundChatReservations(env.DB, subjectType, subjectId, quota.date);
     throw error;
   }
 }
@@ -908,6 +827,14 @@ async function handleChat(request, env, url, headers, requestId, ipHash) {
   const limit = user ? (user.role === "admin" ? ADMIN_DAILY_LIMIT : USER_DAILY_LIMIT) : GUEST_DAILY_LIMIT;
   const quota = await reserveDailyUsage(env.DB, subjectType, subjectId, limit);
   if (!quota.allowed) throw new HttpError(429, "DAILY_LIMIT_REACHED", "Daily message limit reached", { remaining: 0, limit });
+  const globalQuota = await reserveDailyUsage(env.DB, "system", "workers-ai-free", FREE_TIER_GLOBAL_DAILY_LIMIT);
+  if (!globalQuota.allowed) {
+    await refundDailyUsage(env.DB, subjectType, subjectId, quota.date);
+    throw new HttpError(429, "FREE_TIER_DAILY_LIMIT", "The free AI allowance has been reached for today", {
+      remaining: 0,
+      resetAt: `${new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)}T00:00:00.000Z`,
+    });
+  }
 
   let conversation = null;
   let conversationId = null;
@@ -937,11 +864,27 @@ async function handleChat(request, env, url, headers, requestId, ipHash) {
     }
 
     const systemPrompt = `${BASE_SYSTEM_PROMPT} ${mode.instruction}`;
-    const result = await env.AI.run(MODEL, {
-      messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: modelUserMessage(message, mode) }],
-      max_tokens: mode.maxTokens,
-      temperature: mode.temperature,
-    });
+    const modelStartedAt = Date.now();
+    let modelRun;
+    try {
+      modelRun = await runModelWithFallback(env.AI, env, MODEL, {
+        messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: modelUserMessage(message, mode) }],
+        max_tokens: mode.maxTokens,
+        temperature: mode.temperature,
+      });
+    } catch (error) {
+      await recordModelEvent(env.DB, {
+        userId: user?.id,
+        conversationId,
+        mode: mode.id,
+        model: String(env.AI_MODEL_PRIMARY || MODEL),
+        durationMs: Date.now() - modelStartedAt,
+        success: false,
+        errorCode: "MODEL_REQUEST_FAILED",
+      });
+      throw error;
+    }
+    const result = modelRun.result;
     const reply = streamedText(result).trim();
     if (!reply) throw new Error("Empty model response");
     const metadata = streamedMetadata(result);
@@ -954,6 +897,16 @@ async function handleChat(request, env, url, headers, requestId, ipHash) {
       userMessageId = saved.userId;
       assistantMessageId = saved.assistantId;
     }
+    await recordModelEvent(env.DB, {
+      userId: user?.id,
+      conversationId,
+      mode: mode.id,
+      model: modelRun.model,
+      durationMs: Date.now() - modelStartedAt,
+      success: true,
+      retried: modelRun.retried,
+      fallbackUsed: modelRun.fallbackUsed,
+    });
 
     const reset = `${new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)}T00:00:00.000Z`;
     return json({
@@ -975,7 +928,7 @@ async function handleChat(request, env, url, headers, requestId, ipHash) {
       "x-ratelimit-reset": reset,
     }, requestId);
   } catch (error) {
-    await refundDailyUsage(env.DB, subjectType, subjectId, quota.date);
+    await refundChatReservations(env.DB, subjectType, subjectId, quota.date);
     throw error;
   }
 }
@@ -995,7 +948,7 @@ const worker = {
     }
     if (!originAllowed) return errorResponse("Origin not allowed", "ORIGIN_NOT_ALLOWED", 403, securityHeaders(), requestId);
     if (url.pathname === "/health" && request.method === "GET") {
-      return json({ ok: true, service: "our-ai-core", version: 3 }, 200, headers, requestId);
+      return json({ ok: true, service: "our-ai-core", version: 4 }, 200, headers, requestId);
     }
 
     try {
@@ -1004,6 +957,12 @@ const worker = {
       const ip = request.headers.get("cf-connecting-ip") || "unknown";
       const ipHash = await hash(`${ip}:${env.RATE_LIMIT_SECRET || "our-ai-rate-v2"}`);
 
+      if (url.pathname.startsWith("/shared/")) {
+        const shareWindow = await consumeWindow(env.DB, `shared:${ipHash}`, 60, 60_000);
+        if (!shareWindow.allowed) throw new HttpError(429, "RATE_LIMITED", "Too many requests. Wait a moment and try again");
+        const sharedResponse = await handlePublicShare(request, env.DB, url, headers, requestId);
+        if (sharedResponse) return sharedResponse;
+      }
       const authResponse = await handleAuth(request, env, url, headers, requestId, ipHash);
       if (authResponse) return authResponse;
       const adminResponse = await handleAdmin(request, env, url, headers, requestId);
@@ -1011,6 +970,11 @@ const worker = {
       if (url.pathname === "/conversations" || url.pathname.startsWith("/conversations/")) {
         const conversationResponse = await handleConversations(request, env, url, headers, requestId);
         if (conversationResponse) return conversationResponse;
+      }
+      if (url.pathname === "/files" || url.pathname.startsWith("/files/")) {
+        const fileUser = await requireUser(request, env.DB);
+        const fileResponse = await handleFiles(request, env, url, headers, requestId, fileUser);
+        if (fileResponse) return fileResponse;
       }
       const chatResponse = await handleChat(request, env, url, headers, requestId, ipHash);
       if (chatResponse) return chatResponse;
