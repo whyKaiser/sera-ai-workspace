@@ -26,7 +26,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.44.0",
-    "@cloudflare/workers-types": "^5.20260712.1",
+    "@cloudflare/workers-types": "^5.20260726.1",
     "@rolldown/binding-win32-x64-msvc": "^1.1.5",
     "@tailwindcss/postcss": "4.2.1",
     "@types/node": "22.19.19",
